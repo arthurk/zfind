@@ -99,6 +99,65 @@ file by default.
       python3 -m pytest tests/test_bounds.py -k negative_length
   ```
 
+### Rails: bounding a run
+
+`scripts/rails.sh PROFILE [--] COMMAND...` bounds a command's memory, cpu,
+tasks and wall time in a systemd user scope, or under `timeout` when the host
+has no user bus. Four profiles:
+
+| profile | MemoryMax | CPUQuota | TasksMax | RuntimeMaxSec |
+| --- | --- | --- | --- | --- |
+| `suite` | 1G | 400% | 128 | 90 |
+| `run` | 512M | 100% | 64 | 10 |
+| `bench` | 1G | 400% | 128 | 600 |
+| `selftest` | 512M | 100% | 64 | 10 |
+
+`suite` is the whole pytest run, which `make test-quiet` wraps; `make test`
+and CI stay unwrapped. `run` is one ad-hoc zfind run. `bench` takes minutes,
+so `run`'s 10 s would kill it. `selftest` checks the script itself.
+
+They exist because an unknown future runaway must not take the machine down or
+leave a multi-gigabyte core. The harness timeouts above are time bounds only: a
+runaway can touch ~10 GiB inside 5 s. The suite-wide cgroup scope is the only
+real memory bound.
+
+Without a user bus, or when the manager refuses one of the caps, the script
+prints `rails.sh: no user systemd, time limit only` and runs the command under
+`timeout SECS`.
+
+`rails.sh` inside `rails.sh` is fine, but applies only the enclosing profile's
+caps: the inner call sees `ZFIND_IN_RAILS` and skips the scope, adding only its
+own `timeout`. A scope created inside a foreign scope is refused
+(`Unit run-...scope was already loaded`); the workaround is
+`ZFIND_IN_RAILS=1 scripts/rails.sh ...`.
+
+Wrap ad-hoc long runs (`--path /nix/store`, `scripts/triage.py`, anything
+expected to take seconds or more) in `rails.sh run --`; `make bench` takes
+`bench`:
+
+```sh
+scripts/rails.sh run -- ./build/x86_64/zfind --no-config \
+    --path /nix/store | wc -l
+scripts/rails.sh bench -- make bench
+scripts/rails.sh selftest
+```
+
+Every profile runs its command under a `${PYTHON:-python3}` wrapper that sets
+`RLIMIT_CORE=(1, 1)` and execs it. No shell can express 1 (`ulimit -c 1` is
+1024 bytes in bash, 512 under `sh`), and 0 leaves a piped dump running
+(`fs/coredump.c` v6.17: a pipe pattern ignores 0 and refuses only at exactly 1;
+that is a source read, not a host measurement). The raise failing on an
+inherited hard limit of 0 (a bare `ulimit -c 0` sets the hard limit too) prints
+`rails.sh: cannot set RLIMIT_CORE=1; file dumps only` and runs the command with
+the inherited limit, which stops a file dump only; only `CAP_SYS_RESOURCE`
+(root) makes the raise succeed. `RLIMIT_CORE` is now set in two places,
+`tests/conftest.py` and this wrapper, both deliberate: conftest covers pytest's
+own children, the wrapper covers pytest itself and every non-pytest command.
+
+Exit 124 is the fallback `timeout`, 137 `MemoryMax` or an OOM kill, 143
+`RuntimeMaxSec`; a non-zero command status passes through unchanged. Raising
+`ZFIND_TEST_TIMEOUT_SCALE` may need the `suite` wall cap raised too.
+
 ### Regression tests
 
 For each changed behaviour, the `test-writer` adds at least one focused
