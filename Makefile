@@ -122,6 +122,11 @@ testdata:
 
 # Extra pytest arguments; test-quiet sets them.
 PYTEST_ARGS ?=
+# test-quiet runs pytest inside the suite profile when the script is present,
+# so an unexpected runaway cannot take the machine down. make test and CI stay
+# unwrapped on purpose: CI has its own container bounds and no user bus.
+RAILS := $(wildcard scripts/rails.sh)
+PYTEST ?= pytest
 
 # Build parallel, serial and DT_UNKNOWN-hook binaries, then compare them in
 # the test suite.
@@ -134,7 +139,7 @@ test: $(BIN) $(SERIAL_BIN) $(UNKNOWN_BIN) $(RANGE_BIN) $(MUTANT_BINS)
 	ZFIND_MUTANT_OVER=$(abspath $(MUTANT_OVER)) \
 	ZFIND_MUTANT_SIZE=$(abspath $(MUTANT_SIZE)) \
 	ZFIND_MUTANT_ALLOC=$(abspath $(MUTANT_ALLOC)) \
-	pytest $(PYTEST_ARGS)
+	$(PYTEST) $(PYTEST_ARGS)
 
 # Quiet run for agents: only failures and a one-line summary. pytest.ini sets
 # -vv; `-o addopts=` clears it, so the strict flags are repeated here. -s also
@@ -142,7 +147,9 @@ test: $(BIN) $(SERIAL_BIN) $(UNKNOWN_BIN) $(RANGE_BIN) $(MUTANT_BINS)
 T ?=
 
 test-quiet:
-	@$(MAKE) --no-print-directory -s test PYTEST_ARGS="-o addopts= -q --no-header --tb=short -rfE --strict-markers --strict-config $$T"
+	@$(MAKE) --no-print-directory -s test \
+		PYTEST="$(if $(RAILS),scripts/rails.sh suite -- pytest,pytest)" \
+		PYTEST_ARGS="-o addopts= -q --no-header --tb=short -rfE --strict-markers --strict-config $$T"
 
 # Development-only measurements of the current checkout; both write under
 # build/bench/ only. bench needs hyperfine (from the devshell), cqa needs
