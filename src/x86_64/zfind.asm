@@ -6,6 +6,7 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ;         [--case smart|sensitive|insensitive]
 ;         [--gitignore | --no-gitignore] [--hidden | --no-hidden]
 ;         [--exclude-name NAME] [--exclude-type TYPE] [--limit N|none]
+;         [--depth RANGE]
 ;         [--type TYPE] [--color auto|always|never] [--quote auto|always|never]
 ;         [--absolute | --relative]
 ;         [--config PATH | --no-config] [--path DIR] [--]
@@ -161,6 +162,22 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ; shortcut: an error raised by a worker that ran ahead of the writer (tree or
 ;   directory too large) still exits 1, so a capped run on a tree that triggers
 ;   one may exit 0 or 1 depending on timing.
+;
+; --depth RANGE bounds the descendant levels printed and walked. A depth is the
+; number of directory edges below the selected root: the root is 0, its direct
+; children are 1, and so on; the root itself is never printed. RANGE is ..MAX
+; (depths 0 through MAX), MIN..MAX, MIN.. (MIN and deeper) or all (no bound,
+; the default); --depth RANGE and --depth=RANGE are equivalent. Bounds are
+; inclusive. The lower bound filters output only: shallower directories are
+; still walked to reach it. The upper bound prunes traversal: a directory at
+; MAX is printed (subject to every other filter) but never opened, so nothing
+; past it is enumerated. ..0 validates the starting path, then exits 0 without
+; enumerating it; 0..0 is valid and prints nothing. A bare number, a missing
+; value, a negative or overflowing endpoint, malformed ranges and MIN > MAX are
+; usage errors; all is lowercase. The value is a scalar: the last --depth wins,
+; a config-file value applies before the command line, and --depth=all cancels
+; a configured bound.
+;
 ; Requires an x86-64-v3 CPU.
 
 ; Linux x86-64 syscall numbers
@@ -297,7 +314,7 @@ struc TSTATE
   .ign_len:   resq 1                ; current directory's ignore match path length
   .ign_entry: resq 1                ; current entry's ignore match path length
   .ig_prefix: resq 1                ; prefix length for rules of the file being read
-  .f_deep:    resq 1
+  .f_deep:    resq 1                ; depth of the entries this frame is walking
   .ig_nrules: resq 1
   .ig_chain:  resq 1                ; ancestor rules, innermost node first
   .cur_task:  resq 1                ; record we append lines to
@@ -351,7 +368,10 @@ endstruc
 %define GRP_N         80              ; range: table entries
 %define GRP_IGNPATH   88              ; arena repository-relative ignore path
 %define GRP_IGNLEN    96
-%define GRP_SZ        104
+; directory groups: the directory's depth; range groups: the depth of its
+;   entries. f_deep is installed from this when the group runs.
+%define GRP_DEPTH     104
+%define GRP_SZ        112
 %define GRP_NEW       0
 %define GRP_RUNNING   1
 %define GRP_DONE      2
@@ -479,6 +499,10 @@ section .rodata
     errno_table_end:
     e_limit     db "zfind: invalid limit (expected a whole number or none)", 10
     e_limit_e:
+    e_depth     db "zfind: invalid depth (expected ..MAX, MIN..MAX, MIN.. or all)", 10
+    e_depth_e:
+    e_depth_missing db "zfind: missing value for --depth", 10
+    e_depth_missing_e:
     e_type      db "zfind: expected f, file, d, dir, directory, l, symlink or broken after --type", 10
     e_type_e:
     e_xtype     db "zfind: expected f, file, d, dir, directory, l, symlink or broken after --exclude-type", 10
@@ -556,6 +580,9 @@ section .rodata
     v_insens    db "insensitive", 0
     l_long      db "--limit", 0
     l_eq        db "--limit=", 0     ; 8 bytes of prefix
+    depth_long  db "--depth", 0
+    depth_eq    db "--depth=", 0     ; 8 bytes of prefix
+    v_all       db "all", 0
     sep_long    db "--separator", 0
     sep_eq      db "--separator=", 0 ; 12 bytes of prefix
     excl_long   db "--exclude-name", 0
@@ -637,7 +664,7 @@ section .rodata
                db "             [--case smart|sensitive|insensitive]", 10
                db "             [--gitignore | --no-gitignore] [--hidden | --no-hidden]", 10
                db "             [--exclude-name NAME]... [--exclude-type TYPE]", 10
-               db "             [--limit N|none] [--type TYPE]", 10
+               db "             [--limit N|none] [--type TYPE] [--depth RANGE]", 10
                db "             [--color auto|always|never] [--quote auto|always|never]", 10
                db "             [--absolute | --relative]", 10
                db "             [--config PATH | --no-config]", 10, 10
@@ -651,7 +678,8 @@ section .rodata
                db "entry is listed unless --type restricts the result types.", 10, 10
                db "Options must appear before PATH and PATTERN. --limit, --type, --case,", 10
                db "--separator, --exclude-name, --exclude-type, --color, --quote,", 10
-               db "--config and --path consume the next token greedily as their value.", 10
+               db "--config, --path and --depth consume the next token greedily as", 10
+               db "their value.", 10
                db "-- ends options; any following argument is treated as PATTERN. --help", 10
                db "prints this help and exits 0 anywhere before --, including after", 10
                db "PATTERN or where an option value is expected.", 10, 10
@@ -706,6 +734,11 @@ section .rodata
                db "                      also --exclude-name=NAME; matching dirs are pruned", 10
                db "  --limit N|none      print at most N results (0 prints nothing)", 10
                db "                      none: no limit, the default; also --limit=N|none", 10
+               db "  --depth RANGE       bound printed and walked depth: ..MAX, MIN..MAX,", 10
+               db "                      MIN.. or all (default: all); also --depth=RANGE;", 10
+               db "                      bounds are inclusive; the lower bound filters", 10
+               db "                      output, the upper prunes traversal; ..0 prints", 10
+               db "                      nothing after validating PATH", 10
                db "  --type TYPE         repeatable; f|file, d|dir|directory,", 10
                db "                      l|symlink or broken; a union of categories;", 10
                db "                      broken links are the symlink subset whose", 10
@@ -790,6 +823,8 @@ section .bss
     lim_left:    resq 1               ; writer-only remaining results; -1 = no limit or UINT64_MAX
     limit_given: resq 1               ; read-only after parsing: 1 = a numeric --limit is in force
     limit_mode:  resq 1               ; read-only after startup: 1 = frame results
+    depth_min:   resq 1               ; read-only after parsing: shallowest depth to print
+    depth_max:   resq 1               ; read-only after parsing: deepest depth to print; -1 = unlimited
     parsed_pat:  resq 1               ; CLI/parser: pattern candidate
     parsed_auto: resq 1               ; CLI/parser: starting-directory candidate
     auto_strict: resq 1               ; parser: candidate is the PATH of two positionals
@@ -907,6 +942,8 @@ _start:
 .prescan_done:
     mov qword [lim_left], -1
     mov qword [limit_given], 0
+    mov qword [depth_min], 0
+    mov qword [depth_max], -1
     mov qword [root_fd], -1
     mov qword [sep_len], 1
     mov byte [sep_buf], 10
@@ -996,6 +1033,8 @@ _start:
     jne .do_show_config
     call select_root                 ; validate/open the starting directory
     call abs_root_setup              ; --absolute: prefix the display root
+    cmp qword [depth_max], 0
+    je .exit_zero                    ; --depth=..0: nothing below the root prints
     mov r13, [parsed_pat]
     call resolve_color               ; once, before any result
     call resolve_quote               ; once, before any result
@@ -1022,7 +1061,7 @@ _start:
     xor edi, edi
     mov rax, SYS_exit_group
     syscall
-.exit_zero:                            ; --limit 0: nothing to print, nothing to walk
+.exit_zero:                            ; --limit 0 or --depth=..0: nothing to walk
     mov rdi, [root_fd]
     test rdi, rdi
     js .ez_nofd
@@ -1198,6 +1237,7 @@ _start:
     mov rcx, [sel_path_len]
     mov [rax+GRP_PATHLEN], rcx
     mov qword [rax+GRP_CHAIN], 0
+    mov qword [rax+GRP_DEPTH], 0
     mov qword [rax+GRP_IGNPATH], 0
     mov qword [rax+GRP_IGNLEN], 0
     mov qword [work_head], rax
@@ -1374,6 +1414,14 @@ parse_args:
     lea rsi, [l_eq]
     call startswith
     je .opt_limit_eq
+    mov rdi, [rbp+r12*8]
+    lea rsi, [depth_long]
+    call streq
+    je .opt_depth_next
+    mov rdi, [rbp+r12*8]
+    lea rsi, [depth_eq]
+    call startswith
+    je .opt_depth_eq
     mov rdi, [rbp+r12*8]
     lea rsi, [sep_long]
     call streq
@@ -1684,6 +1732,22 @@ parse_args:
     mov qword [limit_given], 0
 .limit_set:
     mov byte [limit_seen], 1
+    inc r12
+    jmp .args_loop
+
+.opt_depth_next:
+    inc r12
+    cmp r12, rbx
+    jae bad_depth_missing
+    mov rdi, [rbp+r12*8]
+    jmp .opt_depth_value
+
+.opt_depth_eq:
+    mov rdi, [rbp+r12*8]
+    add rdi, 8                         ; len("--depth=")
+.opt_depth_value:                      ; rdi = the range
+    call parse_depth
+    jc bad_depth
     inc r12
     jmp .args_loop
 
@@ -2081,6 +2145,10 @@ find_config:
     call streq
     je .skip
     mov rdi, [rbp+r12*8]
+    lea rsi, [depth_long]
+    call streq
+    je .skip
+    mov rdi, [rbp+r12*8]
     lea rsi, [t_long]
     call streq
     je .skip
@@ -2418,6 +2486,9 @@ cfg_line:
     lea rsi, [l_long]
     call streq
     je .split
+    lea rsi, [depth_long]
+    call streq
+    je .split
     lea rsi, [t_long]
     call streq
     je .split
@@ -2655,6 +2726,99 @@ parse_u64:
     stc
     ret
 parse_u64.end_func:
+
+; parse_depth: rdi = NUL-terminated range -> depth_min/depth_max, CF=1 on
+; error. Accepts ..MAX (lower 0), MIN..MAX, MIN.. (upper unlimited, stored as
+; -1) and the exact token "all". Endpoints are decimal through UINT64_MAX; an
+; empty endpoint is the open side, but both empty ("..") is an error. The first
+; ".." separates; a second ".." is an error, while a stray dot or any other
+; non-digit fails parse_u64. MIN > MAX is an error. The lower endpoint is
+; terminated in place for parse_u64 and the byte restored immediately; the
+; input is argv or config memory, both writable, and parsing is single-threaded.
+    global parse_depth:function (parse_depth.end_func - parse_depth)
+parse_depth:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    sub rsp, 16
+    mov rbx, rdi
+    lea rsi, [v_all]
+    call streq
+    je .all
+    mov rdi, rbx
+.find:
+    cmp byte [rdi], 0
+    je .bad                         ; a bare number or an empty value
+    cmp byte [rdi], '.'
+    jne .find_next
+    cmp byte [rdi+1], '.'
+    je .sep
+.find_next:
+    inc rdi
+    jmp .find
+.sep:
+    mov r12, rdi                    ; the separator
+    lea r13, [rdi+2]                ; the upper endpoint
+    mov rdi, r13
+.find2:
+    cmp byte [rdi], 0
+    je .one_sep
+    cmp byte [rdi], '.'
+    jne .find2_next
+    cmp byte [rdi+1], '.'
+    je .bad                         ; a second ".."
+.find2_next:
+    inc rdi
+    jmp .find2
+.one_sep:
+    cmp rbx, r12
+    jne .have_min
+    cmp byte [r13], 0
+    je .bad                         ; ".." names no endpoint at all
+    xor ebp, ebp
+    jmp .max
+.have_min:
+    mov al, [r12]
+    mov [rsp], al
+    mov byte [r12], 0
+    mov rdi, rbx
+    call parse_u64
+    mov dl, [rsp]
+    mov [r12], dl
+    jc .bad
+    mov rbp, rax
+.max:
+    mov [depth_min], rbp
+    cmp byte [r13], 0
+    je .open
+    mov rdi, r13
+    call parse_u64
+    jc .bad
+    cmp rax, rbp
+    jb .bad                         ; MIN > MAX
+    mov [depth_max], rax
+    clc
+    jmp .done
+.open:
+    mov qword [depth_max], -1
+    clc
+    jmp .done
+.all:
+    mov qword [depth_min], 0
+    mov qword [depth_max], -1
+    clc
+    jmp .done
+.bad:
+    stc
+.done:
+    lea rsp, [rsp+16]                ; lea, not add: keep the CF result
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+parse_depth.end_func:
 
 ; parse_sep: rdi = NUL-terminated argv value -> sep_buf/sep_len. Decodes exactly
 ; \n, \t, \r, \0 and \\; every other byte is literal. The result is a byte
@@ -4034,6 +4198,8 @@ walk_group:
     mov [r14+cur_grp], rbx
     mov qword [r14+cur_task], 0
     mov qword [r14+cur_blk], 0
+    mov rax, [rbx+GRP_DEPTH]
+    mov [r14+f_deep], rax
     mov rdx, [rbx+GRP_PATHLEN]
     mov rsi, [rbx+GRP_PATH]
     lea rdi, [r14+path_buf]
@@ -4189,6 +4355,8 @@ make_group:
     mov [rbx+GRP_IGNLEN], r15
     mov rax, [r14+ig_chain]
     mov [rbx+GRP_CHAIN], rax
+    mov rax, [r14+f_deep]
+    mov [rbx+GRP_DEPTH], rax
     mov qword [rbx+GRP_TAB], 0
     mov qword [rbx+GRP_NAMES], 0
     mov qword [rbx+GRP_N], 0
@@ -5865,8 +6033,13 @@ render_entry.end_func:
 ; With color_on, the payload is rendered by render_entry instead: the plain
 ; length is measured first so the block-room decision stays exact. With
 ; quote_on, the payload is the quoted path, so its length is the quoted one.
+; An entry below the lower depth bound (depth_min) returns immediately and
+; writes nothing.
     global print_entry:function (print_entry.end_func - print_entry)
 print_entry:
+    mov rax, [depth_min]
+    cmp qword [r14+f_deep], rax
+    jb .skip_depth                   ; below the lower bound: not a result
     push rbx
     push rbp
     push r12
@@ -6014,6 +6187,8 @@ print_entry:
     pop r12
     pop rbp
     pop rbx
+    ret
+.skip_depth:
     ret
 print_entry.end_func:
 
@@ -6328,6 +6503,16 @@ bad_path_resolve:
 bad_limit:
     lea rsi, [e_limit]
     mov rdx, e_limit_e - e_limit
+    jmp die
+
+bad_depth:
+    lea rsi, [e_depth]
+    mov rdx, e_depth_e - e_depth
+    jmp die
+
+bad_depth_missing:
+    lea rsi, [e_depth_missing]
+    mov rdx, e_depth_missing_e - e_depth_missing
     jmp die
 
 bad_sep_missing:
@@ -7183,6 +7368,8 @@ try_range_split:
     mov [rbx+GRP_IGNLEN], rax
     mov rax, [r14+ig_chain]
     mov [rbx+GRP_CHAIN], rax
+    mov rax, [r14+f_deep]
+    mov [rbx+GRP_DEPTH], rax
     mov rax, [rsp+64]
     mov [rbx+GRP_TAB], rax
     mov rax, [rsp+72]
@@ -7506,6 +7693,9 @@ walk_wide:
     mov [rax+r15], r13b
     cmp byte [rsp+40], 4
     jne .prep_next
+    mov rax, [depth_max]
+    cmp qword [r14+f_deep], rax
+    jae .prep_next                   ; at the upper bound: print only, never open
     cmp qword [rsp+48], 0
     jne .dir_path_ready
     call walk_dir.mkpath             ; groups need their complete directory path
@@ -7931,6 +8121,9 @@ walk_dir:
     call entry_pipeline
     test r13, r13
     jz .next
+    mov rax, [depth_max]
+    cmp qword [r14+f_deep], rax
+    jae .next                        ; at the upper bound: print only, never open
     mov [r14+path_len], rbp
     mov rax, [r14+ign_entry]
     mov [r14+ign_len], rax
@@ -8124,6 +8317,9 @@ walk_range:
     call entry_pipeline
     test r13, r13
     jz .next
+    mov rax, [depth_max]
+    cmp qword [r14+f_deep], rax
+    jae .next                        ; at the upper bound: print only, never open
     mov [r14+path_len], rbp
     mov rax, [r14+ign_entry]
     mov [r14+ign_len], rax
