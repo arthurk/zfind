@@ -189,6 +189,7 @@ All options must appear before the positional arguments, except `--help`, which 
 | `--exclude-name` | `NAME` | None | Prune entries with this exact basename. Repeatable; up to 64 unique values across the config file and command line. |
 | `--separator` | `STR` | `\n` | Terminate each result with the decoded separator, from 1 to 64 bytes. Supports `\n`, `\t`, `\r`, `\0`, and `\\`. |
 | `--limit` | `N` or `none` | `none` | Print at most `N` results. `0` prints no results; `none` means unlimited. `N` may be any whole number up to `18446744073709551615`. |
+| `--depth` | `..MAX`, `MIN..MAX`, `MIN..`, or `all` | `all` | Bound the descendant depths printed and walked. Accepts `--depth RANGE` or `--depth=RANGE`; repeated uses are last-wins and `--depth=all` cancels a configured bound. See [Depth ranges](#depth-ranges). |
 | `--color` | `auto`, `always`, `never` | `auto` | Control ANSI styling. `auto` uses terminal and environment checks; `always` forces color; `never` disables it. Accepts `--color=WHEN`. |
 | `--quote` | `auto`, `always`, `never` | `auto` | Shell-quote results so a pasted path is one argument. `auto` quotes only when stdout is a terminal, `always` quotes unconditionally, `never` prints paths as they are. Accepts `--quote=WHEN`. |
 | `--config` | `PATH` | Automatic lookup | Load the configuration file at `PATH`. Relative paths are resolved from the current working directory. The file must exist. |
@@ -345,6 +346,30 @@ Use `--separator STR` or `--separator=STR` to choose a delimiter. The decoded se
 
 `N` is a whole number from `0` through `18446744073709551615`. The value `none` is lowercase. `--limit` consumes the next argument as its value.
 
+### Depth ranges
+
+`--depth RANGE` bounds which descendant levels are printed and walked. Depth is the number of directory edges below the selected starting directory: the root itself is depth 0 and is never printed, its direct children are depth 1, and so on.
+
+| Range | Meaning |
+| :--- | :--- |
+| `..MAX` | Include depths 0 through `MAX`. |
+| `MIN..MAX` | Include depths `MIN` through `MAX`. |
+| `MIN..` | Include depth `MIN` and everything deeper. |
+| `all` | No depth bound (the default). |
+
+Bounds are inclusive. The lower bound filters output only: `zfind` still walks shallower directories to reach it, so `--depth=4..` hides depths 1-3 but keeps walking deeper. The upper bound prunes traversal: a directory at `MAX` is printed when it passes the other filters but is never opened, so nothing below it is read or printed. `--depth=..0` validates the starting path and then exits 0 without enumerating it; `0..0` is valid and prints nothing. `--depth=2..2` is an ordinary inclusive range.
+
+Both `--depth RANGE` and `--depth=RANGE` are accepted, and the option consumes the next argument greedily. Endpoints are whole numbers from `0` through `18446744073709551615`. The value is a scalar setting: the last `--depth` wins, the configuration file applies before the command line, and `--depth=all` cancels a configured bound. `..`, a bare number, a negative or overflowing endpoint, malformed ranges, and `MIN > MAX` are usage errors; `all` is lowercase. `--limit` still counts results after the depth filter.
+
+Searching from the parent of a `tree/` directory containing `a/b/c` and `top`:
+
+```sh
+zfind --depth=..2 --path tree      # tree/a/, tree/a/b/, tree/top
+zfind --depth=2.. --path tree      # tree/a/b/, tree/a/b/c
+zfind --depth=2..2 --path tree     # tree/a/b/
+zfind --depth=..0 --path tree      # nothing; validates tree and exits 0
+```
+
 ### Color
 
 `--color WHEN` styles results for terminal reading.
@@ -444,7 +469,7 @@ Options are evaluated in this order: **built-in defaults → configuration file 
 | Option group | Merge behavior | Rule |
 | :--- | :--- | :--- |
 | Hidden, Gitignore and path-spelling modes | CLI overrides config | Conflicting flags in the same source are errors. A CLI mode replaces the configured mode. |
-| Scalar options: `--case`, `--separator`, `--limit`, `--color`, `--quote` | Last value wins | A command-line value replaces the configured value. Use `--case=smart` or `--limit=none` to undo a configured setting. `--limit=0` still means no results. |
+| Scalar options: `--case`, `--separator`, `--limit`, `--depth`, `--color`, `--quote` | Last value wins | A command-line value replaces the configured value. Use `--case=smart`, `--limit=none` or `--depth=all` to undo a configured setting. `--limit=0` still means no results. |
 | `--type` | CLI set replaces config set | If the CLI specifies any `--type`, all configured `--type` values are ignored for that run. Repeated values within one source accumulate. |
 | `--exclude-name` and `--exclude-type` | Cumulative set union | Config and CLI values are combined; duplicates are removed. The combined set can contain at most 64 unique `--exclude-name` values. A canonical type category present in both the merged `--type` and `--exclude-type` sets is an error. |
 
