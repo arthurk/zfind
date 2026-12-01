@@ -189,7 +189,7 @@ All options must appear before the positional arguments, except `--help`, which 
 | `--exclude-name` | `NAME` | None | Prune entries with this exact basename. Repeatable; up to 64 unique values across the config file and command line. |
 | `--separator` | `STR` | `\n` | Terminate each result with the decoded separator, from 1 to 64 bytes. Supports `\n`, `\t`, `\r`, `\0`, and `\\`. |
 | `--limit` | `N` or `none` | `none` | Print at most `N` results. `0` prints no results; `none` means unlimited. `N` may be any whole number up to `18446744073709551615`. |
-| `--depth` | `..MAX`, `MIN..MAX`, `MIN..`, or `all` | `all` | Bound the descendant depths printed and walked. Accepts `--depth RANGE` or `--depth=RANGE`; repeated uses are last-wins and `--depth=all` cancels a configured bound. See [Depth ranges](#depth-ranges). |
+| `--depth` | `..MAX`, `MIN..MAX`, `MIN..`, `N`, or `all` | `all` | Bound the descendant depths printed and walked. A bare `N` means `..N`. Accepts `--depth RANGE` or `--depth=RANGE`; repeated uses are last-wins and `--depth=all` cancels a configured bound. See [Depth ranges](#depth-ranges). |
 | `--color` | `auto`, `always`, `never` | `auto` | Control ANSI styling. `auto` uses terminal and environment checks; `always` forces color; `never` disables it. Accepts `--color=WHEN`. |
 | `--quote` | `auto`, `always`, `never` | `auto` | Shell-quote results so a pasted path is one argument. `auto` quotes only when stdout is a terminal, `always` quotes unconditionally, `never` prints paths as they are. Accepts `--quote=WHEN`. |
 | `--config` | `PATH` | Automatic lookup | Load the configuration file at `PATH`. Relative paths are resolved from the current working directory. The file must exist. |
@@ -355,16 +355,18 @@ Use `--separator STR` or `--separator=STR` to choose a delimiter. The decoded se
 | `..MAX` | Include depths 0 through `MAX`. |
 | `MIN..MAX` | Include depths `MIN` through `MAX`. |
 | `MIN..` | Include depth `MIN` and everything deeper. |
+| `N` | A bare depth, exactly `..N`: include depths 0 through `N`. |
 | `all` | No depth bound (the default). |
 
 Bounds are inclusive. The lower bound filters output only: `zfind` still walks shallower directories to reach it, so `--depth=4..` hides depths 1-3 but keeps walking deeper. The upper bound prunes traversal: a directory at `MAX` is printed when it passes the other filters but is never opened, so nothing below it is read or printed. `--depth=..0` validates the starting path and then exits 0 without enumerating it; `0..0` is valid and prints nothing. `--depth=2..2` is an ordinary inclusive range.
 
-Both `--depth RANGE` and `--depth=RANGE` are accepted, and the option consumes the next argument greedily. Endpoints are whole numbers from `0` through `18446744073709551615`. The value is a scalar setting: the last `--depth` wins, the configuration file applies before the command line, and `--depth=all` cancels a configured bound. `..`, a bare number, a negative or overflowing endpoint, malformed ranges, and `MIN > MAX` are usage errors; `all` is lowercase. `--limit` still counts results after the depth filter.
+Both `--depth RANGE` and `--depth=RANGE` are accepted, and the option consumes the next argument greedily. A non-empty value with no `..` is a bare depth `N`, a shortcut for `..N`; it is always a maximum, never a minimum. Endpoints are whole numbers from `0` through `18446744073709551615`. The value is a scalar setting: the last `--depth` wins, the configuration file applies before the command line, and `--depth=all` cancels a configured bound. `..`, a negative or overflowing endpoint, malformed ranges, and `MIN > MAX` are usage errors; `all` is lowercase. `--limit` still counts results after the depth filter.
 
 Searching from the parent of a `tree/` directory containing `a/b/c` and `top`:
 
 ```sh
 zfind --depth=..2 --path tree      # tree/a/, tree/a/b/, tree/top
+zfind --depth=2 --path tree        # identical: a bare depth is ..2
 zfind --depth=2.. --path tree      # tree/a/b/, tree/a/b/c
 zfind --depth=2..2 --path tree     # tree/a/b/
 zfind --depth=..0 --path tree      # nothing; validates tree and exits 0
