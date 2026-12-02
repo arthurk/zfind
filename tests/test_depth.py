@@ -252,6 +252,60 @@ class TestDepthRanges:
         assert listing(binary, tmp_path, "--depth=..1", "--no-hidden") == [b"visible/"]
 
 
+# A bare value N is a shortcut for ..N, so it supplies the upper bound only.
+# Expected entries for the chain tree, whose deepest level is 6.
+BARE_DEPTHS = [
+    pytest.param("0", [], id="zero"),
+    pytest.param("1", [b"chain/c1/", b"chain/top"], id="one"),
+    pytest.param(
+        "2", [b"chain/c1/", b"chain/c1/c2/", b"chain/top"], id="two"
+    ),
+    pytest.param(
+        "4",
+        [
+            b"chain/c1/",
+            b"chain/c1/c2/",
+            b"chain/c1/c2/c3/",
+            b"chain/c1/c2/c3/c4/",
+            b"chain/top",
+        ],
+        id="four",
+    ),
+]
+
+
+class TestBareDepthShortcut:
+    @pytest.mark.parametrize(("value", "expected"), BARE_DEPTHS)
+    def test_a_bare_number_is_the_upper_bound_only(
+        self,
+        binary: Path,
+        chain_tree: Path,
+        value: str,
+        expected: list[bytes],
+    ):
+        """N and ..N produce the same bytes, stderr and status, and no minimum."""
+        reference = run_in(binary, chain_tree, "--depth=.." + value, "--path", "chain")
+        assert reference.status == 0, f"--depth=..{value} failed: {reference}"
+        assert reference.err == b"", f"--depth=..{value} wrote stderr: {reference}"
+        # The reference must really prune at the bound, not print everything.
+        assert entries(reference.out) == expected
+
+        assert run_in(
+            binary, chain_tree, "--depth=" + value, "--path", "chain"
+        ) == reference
+        assert run_in(
+            binary, chain_tree, "--depth", value, "--path", "chain"
+        ) == reference
+
+    def test_leading_zeros_are_a_bare_maximum(self, binary: Path, chain_tree: Path):
+        # 007 is 7, which is past the chain's deepest level: everything.
+        unbounded = run_in(binary, chain_tree, "--path", "chain")
+        reference = run_in(binary, chain_tree, "--depth=..7", "--path", "chain")
+        assert reference == unbounded
+        assert run_in(binary, chain_tree, "--depth=007", "--path", "chain") == reference
+        assert run_in(binary, chain_tree, "--depth", "007", "--path", "chain") == reference
+
+
 class TestDepthZero:
     def test_depth_zero_validates_an_explicit_path(
         self, binary: Path, issue_tree: Path
@@ -259,6 +313,21 @@ class TestDepthZero:
         # Depth zero must not bypass the starting-path check.
         assert run_in(binary, issue_tree, "--depth=..0", "--path", "missing") == Result(
             out=b"", err=b"zfind: starting path 'missing' does not exist\n", status=1
+        )
+
+    @pytest.mark.parametrize("form", [
+        pytest.param(("--depth=0",), id="equals"),
+        pytest.param(("--depth", "0"), id="space"),
+    ])
+    def test_bare_depth_zero_validates_an_explicit_path(
+        self, binary: Path, issue_tree: Path, form: tuple[str, ...]
+    ):
+        # 0 means ..0: PATH is still validated, and a valid PATH prints nothing.
+        assert run_in(binary, issue_tree, *form, "--path", "missing") == Result(
+            out=b"", err=b"zfind: starting path 'missing' does not exist\n", status=1
+        )
+        assert run_in(binary, issue_tree, *form, "--path", "tree") == Result(
+            out=b"", err=b"", status=0
         )
 
     @requires_strace
@@ -282,7 +351,6 @@ class TestDepthZero:
 INVALID_DEPTH_VALUES = [
     pytest.param("", id="empty"),
     pytest.param("..", id="both-endpoints-empty"),
-    pytest.param("2", id="bare-number"),
     pytest.param("2.3", id="single-dot"),
     pytest.param("2...3", id="three-dots"),
     pytest.param("1....2", id="four-dots"),
@@ -377,6 +445,15 @@ class TestDepthConfig:
     def test_config_depth_space_form_applies(self, depth_cfg: ConfigRunner):
         depth_cfg.write("--depth ..1\n")
         assert entries(depth_cfg("--path", "tree").out) == DEPTH_1
+
+    def test_config_bare_depth_applies_as_a_maximum(self, depth_cfg: ConfigRunner):
+        # A bare number in the config file is ..N, not a minimum.
+        depth_cfg.write("--depth 2\n")
+        assert entries(depth_cfg("--path", "tree").out) == DEPTH_2
+        depth_cfg.write("--depth=2\n")
+        assert entries(depth_cfg("--path", "tree").out) == DEPTH_2
+        # A command-line `all` still cancels the configured maximum.
+        assert entries(depth_cfg("--path", "tree", "--depth=all").out) == FULL
 
     def test_cli_all_cancels_a_configured_bound(self, depth_cfg: ConfigRunner):
         depth_cfg.write("--depth=..1\n")

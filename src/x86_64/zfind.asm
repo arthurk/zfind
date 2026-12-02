@@ -166,17 +166,17 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ; --depth RANGE bounds the descendant levels printed and walked. A depth is the
 ; number of directory edges below the selected root: the root is 0, its direct
 ; children are 1, and so on; the root itself is never printed. RANGE is ..MAX
-; (depths 0 through MAX), MIN..MAX, MIN.. (MIN and deeper) or all (no bound,
-; the default); --depth RANGE and --depth=RANGE are equivalent. Bounds are
-; inclusive. The lower bound filters output only: shallower directories are
-; still walked to reach it. The upper bound prunes traversal: a directory at
-; MAX is printed (subject to every other filter) but never opened, so nothing
-; past it is enumerated. ..0 validates the starting path, then exits 0 without
-; enumerating it; 0..0 is valid and prints nothing. A bare number, a missing
-; value, a negative or overflowing endpoint, malformed ranges and MIN > MAX are
-; usage errors; all is lowercase. The value is a scalar: the last --depth wins,
-; a config-file value applies before the command line, and --depth=all cancels
-; a configured bound.
+; (depths 0 through MAX), MIN..MAX, MIN.. (MIN and deeper), N (a bare depth,
+; exactly ..N) or all (no bound, the default); --depth RANGE and --depth=RANGE
+; are equivalent. Bounds are inclusive. The lower bound filters output only:
+; shallower directories are still walked to reach it. The upper bound prunes
+; traversal: a directory at MAX is printed (subject to every other filter) but
+; never opened, so nothing past it is enumerated. ..0 validates the starting
+; path, then exits 0 without enumerating it; 0..0 is valid and prints nothing.
+; A bare N is always a maximum, never a minimum. A missing value, a negative or
+; overflowing endpoint, malformed ranges and MIN > MAX are usage errors; all is
+; lowercase. The value is a scalar: the last --depth wins, a config-file value
+; applies before the command line, and --depth=all cancels a configured bound.
 ;
 ; Requires an x86-64-v3 CPU.
 
@@ -499,7 +499,7 @@ section .rodata
     errno_table_end:
     e_limit     db "zfind: invalid limit (expected a whole number or none)", 10
     e_limit_e:
-    e_depth     db "zfind: invalid depth (expected ..MAX, MIN..MAX, MIN.. or all)", 10
+    e_depth     db "zfind: invalid depth (expected ..MAX, MIN..MAX, MIN.., N or all)", 10
     e_depth_e:
     e_depth_missing db "zfind: missing value for --depth", 10
     e_depth_missing_e:
@@ -735,10 +735,10 @@ section .rodata
                db "  --limit N|none      print at most N results (0 prints nothing)", 10
                db "                      none: no limit, the default; also --limit=N|none", 10
                db "  --depth RANGE       bound printed and walked depth: ..MAX, MIN..MAX,", 10
-               db "                      MIN.. or all (default: all); also --depth=RANGE;", 10
-               db "                      bounds are inclusive; the lower bound filters", 10
-               db "                      output, the upper prunes traversal; ..0 prints", 10
-               db "                      nothing after validating PATH", 10
+               db "                      MIN.., N (= ..N) or all (default: all); also", 10
+               db "                      --depth=RANGE; bounds are inclusive; the lower", 10
+               db "                      bound filters output, the upper prunes traversal;", 10
+               db "                      ..0 prints nothing after validating PATH", 10
                db "  --type TYPE         repeatable; f|file, d|dir|directory,", 10
                db "                      l|symlink or broken; a union of categories;", 10
                db "                      broken links are the symlink subset whose", 10
@@ -2729,12 +2729,13 @@ parse_u64.end_func:
 
 ; parse_depth: rdi = NUL-terminated range -> depth_min/depth_max, CF=1 on
 ; error. Accepts ..MAX (lower 0), MIN..MAX, MIN.. (upper unlimited, stored as
-; -1) and the exact token "all". Endpoints are decimal through UINT64_MAX; an
-; empty endpoint is the open side, but both empty ("..") is an error. The first
-; ".." separates; a second ".." is an error, while a stray dot or any other
-; non-digit fails parse_u64. MIN > MAX is an error. The lower endpoint is
-; terminated in place for parse_u64 and the byte restored immediately; the
-; input is argv or config memory, both writable, and parsing is single-threaded.
+; -1), a bare N (exactly ..N) and the exact token "all". Endpoints are decimal
+; through UINT64_MAX; an empty endpoint is the open side, but both empty ("..")
+; is an error. The first ".." separates; a second ".." is an error, while a
+; stray dot or any other non-digit fails parse_u64. MIN > MAX is an error. The
+; lower endpoint is terminated in place for parse_u64 and the byte restored
+; immediately; the input is argv or config memory, both writable, and parsing is
+; single-threaded.
     global parse_depth:function (parse_depth.end_func - parse_depth)
 parse_depth:
     push rbx
@@ -2749,7 +2750,7 @@ parse_depth:
     mov rdi, rbx
 .find:
     cmp byte [rdi], 0
-    je .bad                         ; a bare number or an empty value
+    je .bare                        ; no ".." at all: a bare N or an empty value
     cmp byte [rdi], '.'
     jne .find_next
     cmp byte [rdi+1], '.'
@@ -2757,6 +2758,12 @@ parse_depth:
 .find_next:
     inc rdi
     jmp .find
+.bare:
+    cmp byte [rbx], 0
+    je .bad                         ; "" names nothing
+    xor ebp, ebp                    ; a bare N is a maximum: ..N
+    mov r13, rbx
+    jmp .max
 .sep:
     mov r12, rdi                    ; the separator
     lea r13, [rdi+2]                ; the upper endpoint
