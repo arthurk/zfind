@@ -188,6 +188,7 @@ All options must appear before the positional arguments, except `--help`, which 
 | `--exclude-type` | `f`, `file`, `d`, `dir`, `directory`, `l`, `symlink`, `broken` | None | Exclude selected types from output. Repeatable and additive across the config file and command line. Accepts `--exclude-type=VALUE`. |
 | `--exclude-name` | `NAME` | None | Prune entries with this exact basename. Repeatable; up to 64 unique values across the config file and command line. |
 | `--separator` | `STR` | `\n` | Terminate each result with the decoded separator, from 1 to 64 bytes. Supports `\n`, `\t`, `\r`, `\0`, and `\\`. |
+| `--jsonl` | — | Off | Emit one JSON object per result, `{"path":"…","type":"file|dir|symlink|other"}`, one per line. No trailing `/` on directories, no color or quoting. Invalid UTF-8 bytes become U+FFFD. Requires a single-newline separator; command-line only. See [JSON Lines output](#json-lines-output). |
 | `--limit` | `N` or `none` | `none` | Print at most `N` results. `0` prints no results; `none` means unlimited. `N` may be any whole number up to `18446744073709551615`. |
 | `--depth` | `..MAX`, `MIN..MAX`, `MIN..`, `N`, or `all` | `all` | Bound the descendant depths printed and walked. A bare `N` means `..N`. Accepts `--depth RANGE` or `--depth=RANGE`; repeated uses are last-wins and `--depth=all` cancels a configured bound. See [Depth ranges](#depth-ranges). |
 | `--color` | `auto`, `always`, `never` | `auto` | Control ANSI styling. `auto` uses terminal and environment checks; `always` forces color; `never` disables it. Accepts `--color=WHEN`. |
@@ -335,6 +336,20 @@ Use `--separator STR` or `--separator=STR` to choose a delimiter. The decoded se
 > ```
 >
 > NUL is the only byte that cannot appear in a POSIX filesystem path, so NUL-delimited output is the only separator mode that is unambiguous for every possible path.
+
+### JSON Lines output
+
+`--jsonl` makes every result one self-contained JSON object on its own line, in the same order and with the same filtering as the default output:
+
+```sh
+zfind --jsonl --type f config | jq -r 'select(.type=="file") | .path'
+```
+
+This is JSON Lines, one object per line, not a JSON array and not pretty-printed. Each line contains exactly two keys, in this order: `path` and `type`. The `path` value is the ordinary printed path, so `--absolute`, the root spelling rules and `--depth` apply unchanged. The `type` value is `file` for a regular file, `dir` for a directory, `symlink` for a symlink (including a broken one) and `other` for anything else, including FIFOs, sockets, devices and an entry whose type cannot be resolved. Directories never carry a trailing `/`; `"type":"dir"` says it instead.
+
+The separator must be exactly one newline. `--jsonl` with any other `--separator` value fails with `zfind: cannot combine --jsonl and --separator`; an explicit `--separator='\n'` is allowed. `--color` and `--quote` are ignored under `--jsonl`, so the output carries no ANSI escapes and no shell quotes; the JSON escaping is the quoting. `--jsonl` is command-line only and is rejected in a configuration file.
+
+A `"` or `\` in a path is backslash-escaped, and the control bytes `\b`, `\t`, `\n`, `\f`, `\r` and other bytes below `0x20` become their JSON escapes (`\u00XX`). Well-formed UTF-8 passes through byte-for-byte, while each byte of an invalid sequence becomes U+FFFD (`EF BF BD`), so every line is valid JSON. `--separator='\0'` remains the exact-byte mode when the bytes must survive unchanged. `--limit N` still yields an exact byte prefix of an unlimited run, and an empty result writes zero bytes and exits 0.
 
 ### Result limits
 
