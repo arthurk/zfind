@@ -8,7 +8,7 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ;         [--exclude-name NAME] [--exclude-type TYPE] [--limit N|none]
 ;         [--depth RANGE]
 ;         [--type TYPE] [--color auto|always|never] [--quote auto|always|never]
-;         [--absolute | --relative]
+;         [--jsonl] [--absolute | --relative]
 ;         [--config PATH | --no-config] [--path DIR] [--]
 ; PATH is an optional starting directory and must come before PATTERN. Without
 ; --path, a lone positional token containing '/' or the exact tokens . and ..
@@ -159,6 +159,16 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ; limited run is the unlimited DFS byte stream truncated after the Nth result.
 ; No stop flag is needed. Workers that ran ahead of the writer die with the
 ; process.
+;
+; --jsonl prints one JSON object per result: {"path":"...","type":"..."} with
+; exactly those two keys in that order, followed by a single newline. The path
+; is the ordinary printed path (--absolute and the root spelling apply) with no
+; trailing '/' for directories; type is file, dir, symlink or other. A path
+; byte is escaped as JSON requires, well-formed UTF-8 passes through, and each
+; byte of an invalid sequence becomes U+FFFD, so every line is valid JSON.
+; --color and --quote are off in this mode and the separator must be exactly
+; one newline. The payload is measured before a block is chosen, so --limit
+; output stays an exact byte prefix.
 ; shortcut: an error raised by a worker that ran ahead of the writer (tree or
 ;   directory too large) still exits 1, so a capped run on a tree that triggers
 ;   one may exit 0 or 1 depending on timing.
@@ -537,6 +547,8 @@ section .rodata
     e_sep_incomplete_e:
     e_sep_long  db "zfind: separator too long (max 64 bytes)", 10
     e_sep_long_e:
+    e_jsonl_sep db "zfind: cannot combine --jsonl and --separator", 10
+    e_jsonl_sep_e:
     e_excl_missing db "zfind: missing value for --exclude-name", 10
     e_excl_missing_e:
     e_excl_empty db "zfind: empty name for --exclude-name", 10
@@ -596,6 +608,7 @@ section .rodata
     hidden_long db "--hidden", 0
     no_long     db "--no-hidden", 0
     abs_long    db "--absolute", 0
+    jsonl_long  db "--jsonl", 0
     rel_long    db "--relative", 0
     path_long   db "--path", 0
     path_eq     db "--path=", 0      ; 7 bytes of prefix
@@ -618,6 +631,7 @@ section .rodata
     sc_lim_none  db "--limit=none", 10, 0
     sc_quote_auto db "--quote=auto", 10, 0
     sc_quote_always_note db "# --quote=always (command line only, not allowed in a config file)", 10, 0
+    sc_jsonl_note db "# --jsonl (command line only, not allowed in a config file)", 10, 0
     sc_quote_never db "--quote=never", 10, 0
     sc_sep_pfx   db "--separator=", 0
     sc_hid       db "--hidden", 10, 0
@@ -651,6 +665,13 @@ section .rodata
     seq_match   db 27, '[', '1', ';', '7', 'm' ; 6 bytes
     seq_reset   db 27, '[', '0', 'm'        ; 4 bytes
     slash       db '/'
+    json_prefix db '{"path":"'
+    json_mid    db '","type":"'
+    json_suffix db '"}'
+    json_file   db "file"
+    json_dir    db "dir"
+    json_symlink db "symlink"
+    json_other  db "other"
     q_apos_tail db 92, 39, 39           ; \'' : the rest of '\'' after its '
     dd_long     db "--", 0
     env_xdg     db "XDG_CONFIG_HOME=", 0   ; 16 bytes of prefix
@@ -666,7 +687,7 @@ section .rodata
                db "             [--exclude-name NAME]... [--exclude-type TYPE]", 10
                db "             [--limit N|none] [--type TYPE] [--depth RANGE]", 10
                db "             [--color auto|always|never] [--quote auto|always|never]", 10
-               db "             [--absolute | --relative]", 10
+               db "             [--jsonl] [--absolute | --relative]", 10
                db "             [--config PATH | --no-config]", 10, 10
                db "Search a directory tree for entries whose name contains", 10
                db "PATTERN, a literal substring (no regex or glob). By default, matching", 10
@@ -703,7 +724,8 @@ section .rodata
                db "Command-line options override the file, except --exclude-name, which adds", 10
                db "to it, and --exclude-type, which also adds; a command-line --type replaces", 10
                db "the file's --type values.", 10
-               db "--config, --no-config, --show-config and --path are command-line only.", 10, 10
+               db "--config, --no-config, --show-config, --path and --jsonl are", 10
+               db "command-line only.", 10, 10
                db "Hidden entries are searched like any other, .git and .jj included; --no-hidden", 10
                db "skips entries whose name starts with . and everything inside them.", 10
                db "--hidden states the default explicitly; combining the two is an error.", 10
@@ -729,6 +751,10 @@ section .rodata
                db "                      unchanged; an absolute PATH prints absolute paths", 10
                db "  --relative          keep paths relative to PATH (the default);", 10
                db "                      combining the two flags is an error", 10
+               db "  --jsonl             one JSON object per result with the path and", 10
+               db "                      type; no color or quoting; invalid UTF-8", 10
+               db "                      becomes U+FFFD; command-line only; needs a", 10
+               db "                      single-newline separator", 10
                db "  --exclude-name NAME repeatable; skip entries whose basename is exactly NAME", 10
                db "                      case-sensitive; no glob or '/'", 10
                db "                      also --exclude-name=NAME; matching dirs are pruned", 10
@@ -857,6 +883,7 @@ section .bss
     cfg_quote:  resb 1                ; the config file's quote mode, parked like
                                       ;   cfg_color while the command line is parsed
     quote_on:   resb 1                ; resolved once at startup: 1 = quote results
+    jsonl_mode: resb 1                ; 1 = --jsonl: one JSON object per result
     res_type:   resb 32                ; --type bitset: bit index is the canonical
                                        ;   category's d_type value, plus TYPE_B;
                                        ;   so TYPE_D/F/L/B are the masks
@@ -1031,6 +1058,13 @@ _start:
 .have_args:
     cmp byte [flag_show_config], 0
     jne .do_show_config
+    cmp byte [jsonl_mode], 0
+    je .jsonl_sep_ok
+    cmp qword [sep_len], 1
+    jne bad_jsonl_sep
+    cmp byte [sep_buf], 10
+    jne bad_jsonl_sep
+.jsonl_sep_ok:
     call select_root                 ; validate/open the starting directory
     call abs_root_setup              ; --absolute: prefix the display root
     cmp qword [depth_max], 0
@@ -1038,6 +1072,11 @@ _start:
     mov r13, [parsed_pat]
     call resolve_color               ; once, before any result
     call resolve_quote               ; once, before any result
+    cmp byte [jsonl_mode], 0
+    je .modes_ready
+    mov byte [color_on], 0           ; JSONL never carries ANSI styling
+    mov byte [quote_on], 0           ; the JSON escaping is the quoting
+.modes_ready:
     test r13, r13
     jz .no_pat
     mov [pat_ptr], r13
@@ -1468,6 +1507,10 @@ parse_args:
     call streq
     je .opt_abs
     mov rdi, [rbp+r12*8]
+    lea rsi, [jsonl_long]
+    call streq
+    je .opt_jsonl
+    mov rdi, [rbp+r12*8]
     lea rsi, [rel_long]
     call streq
     je .opt_rel
@@ -1698,6 +1741,11 @@ parse_args:
     cmp byte [abs_mode], 2
     je bad_abs_comb
     mov byte [abs_mode], 1
+    inc r12
+    jmp .args_loop
+
+.opt_jsonl:
+    mov byte [jsonl_mode], 1
     inc r12
     jmp .args_loop
 
@@ -2477,6 +2525,9 @@ cfg_line:
     lea rsi, [path_long]
     call streq
     je bad_cfg_cli
+    lea rsi, [jsonl_long]
+    call streq
+    je bad_cfg_cli
     mov [r10], r8b                   ; put it back
     test r8b, r8b
     jz .one                          ; "--name" alone: flag, or a value the parser will miss
@@ -3089,6 +3140,15 @@ show_config.end_func:
     global sc_emit_options:function (sc_emit_options.end_func - sc_emit_options)
 sc_emit_options:
 
+.show_jsonl:
+    ; Command-line only, so the user pass only; no default line exists
+    cmp byte [sc_pass], 0
+    je .show_case
+    cmp byte [jsonl_mode], 0
+    je .show_case
+    lea rsi, [sc_jsonl_note]
+    call show_cstr
+
 .show_case:
     ; Scalar: --case
     lea rdi, [case_seen]
@@ -3552,6 +3612,8 @@ sc_has_user_lines:
     cmp qword [res_ig], 0
     jne .yes
     cmp byte [abs_mode], 0
+    jne .yes
+    cmp byte [jsonl_mode], 0
     jne .yes
     cmp byte [type_seen], 0
     jne .yes
@@ -6028,8 +6090,353 @@ render_entry:
     ret
 render_entry.end_func:
 
-; print_entry: rdi = path length, rsi = is dir. Appends "path[/]SEP" straight
-; into the current record's last block (a new block when the line does not fit)
+; json_escape: rdi = source, rcx = length, rdx = destination (0 = measure).
+; -> rax = escaped length; when writing, rdx = destination end. A run of plain
+; ASCII copies in one go; the JSON metacharacters and control bytes are escaped
+; as JSON requires. Well-formed UTF-8 passes through byte-for-byte, and each byte
+; of an invalid sequence becomes U+FFFD (EF BF BD), so the output is always
+; valid JSON. Clobbers rax, rcx, rdx, rdi, rsi and r8-r11; rbx, rbp, r12 and
+; r13 are preserved.
+    global json_escape:function (json_escape.end_func - json_escape)
+json_escape:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    mov rbx, rdi                     ; source
+    mov r12, rcx                     ; remaining
+    mov rbp, rdx                     ; destination, 0 = measure
+    xor r13, r13                     ; escaped length
+.loop:
+    test r12, r12
+    jz .done
+    ; a run of plain ASCII copies in one go
+    xor ecx, ecx
+.scan:
+    cmp rcx, r12
+    jae .run
+    movzx eax, byte [rbx+rcx]
+    cmp al, 0x20
+    jb .run
+    cmp al, 34                       ; '"'
+    je .run
+    cmp al, 92                       ; '\'
+    je .run
+    cmp al, 0x80
+    jae .run
+    inc rcx
+    jmp .scan
+.run:
+    test rcx, rcx
+    jz .special
+    mov r11, rcx
+    test rbp, rbp
+    jz .run_count
+    mov rdi, rbp
+    mov rsi, rbx
+    rep movsb
+    mov rbp, rdi
+.run_count:
+    add r13, r11
+    add rbx, r11
+    sub r12, r11
+    jmp .loop
+.special:
+    movzx eax, byte [rbx]
+    cmp al, 0x20
+    jb .control
+    cmp al, 34
+    je .quote
+    cmp al, 92
+    je .backslash
+    jmp .utf8
+.quote:
+    mov al, 92
+    mov ah, 34
+    call .emit2
+    jmp .advance1
+.backslash:
+    mov al, 92
+    mov ah, 92
+    call .emit2
+    jmp .advance1
+.control:
+    cmp al, 8
+    je .esc_b
+    cmp al, 9
+    je .esc_t
+    cmp al, 10
+    je .esc_n
+    cmp al, 12
+    je .esc_f
+    cmp al, 13
+    je .esc_r
+    ; any other byte below 0x20: \u00XX with lowercase hex
+    mov r8b, al
+    mov al, 92
+    mov ah, 'u'
+    call .emit2
+    mov al, '0'
+    mov ah, '0'
+    call .emit2
+    movzx eax, r8b
+    mov r9d, eax
+    shr eax, 4
+    call .hex
+    mov r10b, al
+    mov eax, r9d
+    and eax, 15
+    call .hex
+    mov ah, al
+    mov al, r10b
+    call .emit2
+    jmp .advance1
+.esc_b:
+    mov al, 92
+    mov ah, 'b'
+    call .emit2
+    jmp .advance1
+.esc_t:
+    mov al, 92
+    mov ah, 't'
+    call .emit2
+    jmp .advance1
+.esc_n:
+    mov al, 92
+    mov ah, 'n'
+    call .emit2
+    jmp .advance1
+.esc_f:
+    mov al, 92
+    mov ah, 'f'
+    call .emit2
+    jmp .advance1
+.esc_r:
+    mov al, 92
+    mov ah, 'r'
+    call .emit2
+    jmp .advance1
+.utf8:
+    cmp al, 0xC2
+    jb .invalid
+    cmp al, 0xDF
+    jbe .seq2
+    cmp al, 0xEF
+    jbe .seq3
+    cmp al, 0xF4
+    jbe .seq4
+    jmp .invalid
+.seq2:
+    cmp r12, 2
+    jb .invalid
+    movzx ecx, byte [rbx+1]
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+    mov r11d, 2
+    jmp .copy_seq
+.seq3:
+    cmp r12, 3
+    jb .invalid
+    movzx ecx, byte [rbx+1]
+    cmp al, 0xE0
+    jne .s3_not_e0
+    cmp cl, 0xA0
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+    jmp .s3_tail
+.s3_not_e0:
+    cmp al, 0xED
+    jne .s3_plain
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0x9F
+    ja .invalid
+    jmp .s3_tail
+.s3_plain:
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+.s3_tail:
+    movzx ecx, byte [rbx+2]
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+    mov r11d, 3
+    jmp .copy_seq
+.seq4:
+    cmp r12, 4
+    jb .invalid
+    movzx ecx, byte [rbx+1]
+    cmp al, 0xF0
+    jne .s4_not_f0
+    cmp cl, 0x90
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+    jmp .s4_tail
+.s4_not_f0:
+    cmp al, 0xF4
+    jne .s4_plain
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0x8F
+    ja .invalid
+    jmp .s4_tail
+.s4_plain:
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+.s4_tail:
+    movzx ecx, byte [rbx+2]
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+    movzx ecx, byte [rbx+3]
+    cmp cl, 0x80
+    jb .invalid
+    cmp cl, 0xBF
+    ja .invalid
+    mov r11d, 4
+.copy_seq:
+    test rbp, rbp
+    jz .copy_count
+    mov rdi, rbp
+    mov rsi, rbx
+    mov rcx, r11
+    rep movsb
+    mov rbp, rdi
+.copy_count:
+    add r13, r11
+    add rbx, r11
+    sub r12, r11
+    jmp .loop
+.invalid:
+    test rbp, rbp
+    jz .invalid_count
+    mov byte [rbp], 0xEF
+    mov byte [rbp+1], 0xBF
+    mov byte [rbp+2], 0xBD
+    add rbp, 3
+.invalid_count:
+    add r13, 3
+.advance1:
+    inc rbx
+    dec r12
+    jmp .loop
+.emit2:
+    test rbp, rbp
+    jz .emit2_count
+    mov [rbp], al
+    mov [rbp+1], ah
+    add rbp, 2
+.emit2_count:
+    add r13, 2
+    ret
+.hex:
+    cmp al, 10
+    jb .hex_digit
+    add al, 'a' - 10
+    ret
+.hex_digit:
+    add al, '0'
+    ret
+.done:
+    mov rax, r13
+    mov rdx, rbp
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+json_escape.end_func:
+
+; json_entry: rdi = path length, rsi = resolved d_type, rdx = destination
+; (0 = measure). The path bytes themselves come from [r14+path_buf], so r14
+; must be the task state. -> rax = payload length. Writes
+; {"path":"<escaped>","type":"<kind>"} followed by sep_buf, using json_escape
+; for both the measure and the write pass so the two lengths always agree.
+    global json_entry:function (json_entry.end_func - json_entry)
+json_entry:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r15
+    mov rbx, rdi                     ; path length
+    mov rbp, rdx                     ; destination, 0 = measure
+    mov r12, rsi                     ; resolved d_type
+    lea r13, [json_other]
+    mov r15d, 5
+    cmp r12b, DT_REG
+    jne .t_dir
+    lea r13, [json_file]
+    mov r15d, 4
+    jmp .t_done
+.t_dir:
+    cmp r12b, DT_DIR
+    jne .t_lnk
+    lea r13, [json_dir]
+    mov r15d, 3
+    jmp .t_done
+.t_lnk:
+    cmp r12b, DT_LNK
+    jne .t_done
+    lea r13, [json_symlink]
+    mov r15d, 7
+.t_done:
+    test rbp, rbp
+    jz .measure
+    mov rdi, rbp
+    lea rsi, [json_prefix]
+    mov ecx, 9
+    rep movsb
+    lea rdi, [r14+path_buf]
+    mov rcx, rbx
+    lea rdx, [rbp+9]
+    call json_escape
+    mov rdi, rdx                     ; destination after the escaped path
+    lea rsi, [json_mid]
+    mov ecx, 10
+    rep movsb
+    mov rsi, r13
+    mov rcx, r15
+    rep movsb
+    lea rsi, [json_suffix]
+    mov ecx, 2
+    rep movsb
+    lea rsi, [sep_buf]
+    mov rcx, [sep_len]
+    rep movsb
+    mov rax, rdi
+    sub rax, rbp
+    jmp .done
+.measure:
+    lea rdi, [r14+path_buf]
+    mov rcx, rbx
+    xor edx, edx
+    call json_escape
+    add rax, 9 + 10 + 2
+    add rax, r15
+    add rax, [sep_len]
+.done:
+    pop r15
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+json_entry.end_func:
+
+; print_entry: rdi = path length, rsi = resolved d_type. Appends
+; "path[/]SEP" straight into the current record's last block (a new block when
+; the line does not fit)
 ; and publishes it by bumping BLK_USED; the writer may be reading that block now.
 ; A group's walk opens a text record on its first line; the record is linked
 ; into the group before its first block is requested.  SEP is sep_buf[0..sep_len)
@@ -6040,8 +6447,9 @@ render_entry.end_func:
 ; With color_on, the payload is rendered by render_entry instead: the plain
 ; length is measured first so the block-room decision stays exact. With
 ; quote_on, the payload is the quoted path, so its length is the quoted one.
-; An entry below the lower depth bound (depth_min) returns immediately and
-; writes nothing.
+; With jsonl_mode, the payload is one JSON object rendered by json_entry, and
+; is_dir is derived from d_type rather than passed in. An entry below the
+; lower depth bound (depth_min) returns immediately and writes nothing.
     global print_entry:function (print_entry.end_func - print_entry)
 print_entry:
     mov rax, [depth_min]
@@ -6051,14 +6459,20 @@ print_entry:
     push rbp
     push r12
     push r13
+    push r15
     mov rbx, rdi                     ; path length
-    mov r13, rsi                     ; is_dir
+    mov r13, rsi                     ; resolved d_type
+    xor r15d, r15d                   ; is_dir
+    cmp r13b, DT_DIR
+    sete r15b
+    cmp byte [jsonl_mode], 0
+    jne .json_len
     cmp byte [color_on], 0
     jne .color_len
     cmp byte [quote_on], 0
     jne .quoted_len
 .plain_len:
-    lea r12, [rbx+r13]               ; payload length: path + '/' + separator
+    lea r12, [rbx+r15]               ; payload length: path + '/' + separator
     add r12, [sep_len]
     jmp .len_ready
 .quoted_len:
@@ -6067,7 +6481,7 @@ print_entry:
     call q_class_path                ; eax = branch, rdx = apostrophes
     test eax, eax
     jz .plain_len                    ; only bare bytes: nothing to wrap
-    lea r12, [rbx+r13]               ; path + '/' + two quote bytes
+    lea r12, [rbx+r15]               ; path + '/' + two quote bytes
     add r12, [sep_len]
     add r12, 2
     cmp eax, 2
@@ -6077,9 +6491,16 @@ print_entry:
     jmp .len_ready
 .color_len:
     mov rdi, rbx
-    mov rsi, r13
+    mov rsi, r15
     xor edx, edx                     ; measure only
     call render_entry
+    mov r12, rax
+    jmp .len_ready
+.json_len:
+    mov rdi, rbx
+    mov rsi, r13
+    xor edx, edx                     ; measure only
+    call json_entry
     mov r12, rax
 .len_ready:
     cmp qword [r14+cur_task], 0
@@ -6122,6 +6543,8 @@ print_entry:
     mov [rdi+1], al
     add rdi, 2
 .payload:
+    cmp byte [jsonl_mode], 0
+    jne .jsoned
     cmp byte [color_on], 0
     jne .colored
     cmp byte [quote_on], 0
@@ -6149,7 +6572,7 @@ print_entry:
     rep movsb
 .q_slash:
     pop rdx
-    test r13, r13
+    test r15, r15
     jz .q_close
     mov byte [rdi], '/'
     inc rdi
@@ -6161,7 +6584,7 @@ print_entry:
     lea rsi, [r14+path_buf]
     mov rcx, rbx
     rep movsb
-    test r13, r13
+    test r15, r15
     jz .sep
     mov byte [rdi], '/'
     inc rdi
@@ -6169,8 +6592,14 @@ print_entry:
 .colored:
     mov rdx, rdi                     ; write at the payload position
     mov rdi, rbx
-    mov rsi, r13
+    mov rsi, r15
     call render_entry
+    jmp .publish
+.jsoned:
+    mov rdx, rdi                     ; write at the payload position
+    mov rdi, rbx
+    mov rsi, r13
+    call json_entry
     jmp .publish
 .sep:
     mov rax, [sep_len]
@@ -6190,6 +6619,7 @@ print_entry:
     add rcx, 2
 .publish_plain:
     add [rbp+BLK_USED], rcx          ; publish only after the complete frame
+    pop r15
     pop r13
     pop r12
     pop rbp
@@ -6545,6 +6975,11 @@ bad_sep_incomplete:
 bad_sep_long:
     lea rsi, [e_sep_long]
     mov rdx, e_sep_long_e - e_sep_long
+    jmp die
+
+bad_jsonl_sep:
+    lea rsi, [e_jsonl_sep]
+    mov rdx, e_jsonl_sep_e - e_jsonl_sep
     jmp die
 
 bad_excl_missing:
@@ -7578,7 +8013,7 @@ entry_pipeline:
     test rbp, rbp
     js .skip
     mov rdi, rbp
-    mov rsi, r13
+    movzx esi, byte [rsp]            ; the resolved d_type pushed at entry
     call print_entry
 .proceed:
     add rsp, 8
@@ -7739,10 +8174,10 @@ walk_wide:
     call walk_dir.mkpath
     test rbp, rbp
     js .pub_next
+    ; the prepass wrote the resolved type back into the record; walk_dir and
+    ; walk_range instead pass their stack copy straight to entry_pipeline
     mov rdi, rbp
-    xor esi, esi
-    cmp byte [r12-2], 4
-    sete sil
+    movzx esi, byte [r12-2]          ; the resolved d_type
     call print_entry
 .pub_link:
     mov rax, [rsp+32]
