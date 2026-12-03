@@ -1,4 +1,16 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "architect",
+  "warming": true,
+  "agents": {
+    "architect": {
+      // Merges with agents/architect.md
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "test-writer", "effect": "allow" },
+        { "action": "subagent", "resource": "implementer", "effect": "allow" },
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" }
+      ]
+    }
+  }
 }
