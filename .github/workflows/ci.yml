@@ -3,10 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore: ['.gitignore', '**.md', '.opencode/**']
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore: ['.gitignore', '**.md', '.opencode/**']
   workflow_dispatch:
 
 permissions:
