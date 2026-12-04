@@ -189,6 +189,7 @@ All options must appear before the positional arguments, except `--help`, which 
 | `--exclude-name` | `NAME` | None | Prune entries with this exact basename. Repeatable; up to 64 unique values across the config file and command line. |
 | `--separator` | `STR` | `\n` | Terminate each result with the decoded separator, from 1 to 64 bytes. Supports `\n`, `\t`, `\r`, `\0`, and `\\`. |
 | `--jsonl` | — | Off | Emit one JSON object per result, `{"path":"…","type":"file|dir|symlink|other"}`, one per line. No trailing `/` on directories, no color or quoting. Invalid UTF-8 bytes become U+FFFD. Requires a single-newline separator; command-line only. See [JSON Lines output](#json-lines-output). |
+| `--stats` | — | Off | Print traversal and filtering counters to stderr after the search; stdout and the exit code are unchanged. Command-line only. See [Statistics](#statistics). |
 | `--limit` | `N` or `none` | `none` | Print at most `N` results. `0` prints no results; `none` means unlimited. `N` may be any whole number up to `18446744073709551615`. |
 | `--depth` | `..MAX`, `MIN..MAX`, `MIN..`, `N`, or `all` | `all` | Bound the descendant depths printed and walked. A bare `N` means `..N`. Accepts `--depth RANGE` or `--depth=RANGE`; repeated uses are last-wins and `--depth=all` cancels a configured bound. See [Depth ranges](#depth-ranges). |
 | `--color` | `auto`, `always`, `never` | `auto` | Control ANSI styling. `auto` uses terminal and environment checks; `always` forces color; `never` disables it. Accepts `--color=WHEN`. |
@@ -351,6 +352,52 @@ The separator must be exactly one newline. `--jsonl` with any other `--separator
 
 A `"` or `\` in a path is backslash-escaped, and the control bytes `\b`, `\t`, `\n`, `\f`, `\r` and other bytes below `0x20` become their JSON escapes (`\u00XX`). Well-formed UTF-8 passes through byte-for-byte, while each byte of an invalid sequence becomes U+FFFD (`EF BF BD`), so every line is valid JSON. `--separator='\0'` remains the exact-byte mode when the bytes must survive unchanged. `--limit N` still yields an exact byte prefix of an unlimited run, and an empty result writes zero bytes and exits 0.
 
+### Statistics
+
+`--stats` prints a fixed counter block to stderr after the search. stdout stays byte-identical to the same run without the flag, and the exit code does not change:
+
+```sh
+zfind --stats TODO
+```
+
+```text
+zfind: stats
+  encountered: 8421
+  emitted: 134
+  filtered pattern: 7894
+  filtered type: 138
+  filtered gitignore: 206
+  filtered hidden: 44
+  filtered exclude-name: 3
+  filtered metadata: 2
+  filtered depth: 0
+  filtered path-too-long: 0
+  symlinks not followed: 8
+  unreadable dirs: 0
+  completion: complete
+```
+
+Every line is printed even when its counter is zero, so the output shape never changes. Every encountered entry gets exactly one disposition, and the counters close for a completed traversal:
+
+```text
+encountered = emitted + pattern + type + gitignore + hidden
+            + exclude-name + metadata + depth + path-too-long
+```
+
+`symlinks not followed` and `unreadable dirs` are informational and outside that identity.
+
+A numeric `--limit` that is reached prints only three lines, because the writer stops the workers mid-walk and any traversal count would be a racy snapshot:
+
+```text
+zfind: stats
+  emitted: 100
+  completion: stopped (result limit reached)
+```
+
+`--limit 0` prints the same block with `emitted: 0`. `--depth=..0` prints the complete all-zero block: the starting path is validated and nothing is enumerated. When both apply, the limit wins.
+
+The block is written to stderr, so `2>&1` interleaves it with the results; redirect or discard stderr to keep the result stream clean. A failed stderr write is ignored and the exit code is unchanged. `--stats` is command-line only and is rejected in a configuration file; `--show-config` prints a commented note line for it. `--stats` and `--jsonl` combine: JSON Lines on stdout, counters on stderr.
+
 ### Result limits
 
 `--limit N` stops after emitting at most `N` results. The result stream is an exact byte-for-byte prefix of an unlimited search run.
@@ -475,7 +522,7 @@ Rules:
 - Lines whose first non-whitespace character is `#` are comments. Inline comments are not supported; `#` elsewhere is part of the value.
 - Values may be enclosed in single or double quotes. Quotes preserve leading and trailing whitespace and are removed when parsing; the enclosing quote character cannot appear inside the value.
 - Shell variables, tilde expansion, globs, and command substitutions are not expanded. Backslashes are passed to the option handler, so `--separator='\t'` is decoded by the separator option.
-- Short options, positional paths or patterns, `--`, `--path`, `--help`, `--config`, `--no-config`, and `--show-config` are not allowed in the configuration file.
+- Short options, positional paths or patterns, `--`, `--path`, `--help`, `--config`, `--no-config`, `--show-config` and `--stats` are not allowed in the configuration file.
 - `--color always` is not allowed in the configuration file. Use `auto` or `never` instead.
 - `--quote always` is not allowed in the configuration file, for the same reason: use `auto` or `never` instead.
 
