@@ -542,6 +542,7 @@ class TestConfigErrors:
             pytest.param("--config=x\n", 1, "option not allowed in a config file", id="config-equals"),
             pytest.param("--config x\n", 1, "option not allowed in a config file", id="config-blank"),
             pytest.param("--no-config\n", 1, "option not allowed in a config file", id="no-config"),
+            pytest.param("--stats\n", 1, "option not allowed in a config file", id="stats"),
             pytest.param("\n\n# c\n  --limit  \n", 4, "invalid limit (expected a whole number or none)", id="line-counting"),
             pytest.param("--no-hidden\n--wat 1\n--also-bad\n", 2, "unknown option", id="first-error-is-reported"),
         ],
