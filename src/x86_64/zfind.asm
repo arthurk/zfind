@@ -8,7 +8,7 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ;         [--exclude-name NAME] [--exclude-type TYPE] [--limit N|none]
 ;         [--depth RANGE]
 ;         [--type TYPE] [--color auto|always|never] [--quote auto|always|never]
-;         [--jsonl] [--absolute | --relative]
+;         [--jsonl] [--stats] [--absolute | --relative]
 ;         [--config PATH | --no-config] [--path DIR] [--]
 ; PATH is an optional starting directory and must come before PATTERN. Without
 ; --path, a lone positional token containing '/' or the exact tokens . and ..
@@ -79,13 +79,14 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ; line (--name, --name=value or --name value, # comment lines, matching quotes
 ; around a value) and is read by the same parser as the command line
 ; (parse_args), so each line is checked exactly like its flag. --help,
-; --show-config, --config, --no-config, --path and "--" are command-line only,
-; and a positional PATH or PATTERN is rejected in the file. --show-config
-; prints the resolved configuration to stdout, then exits 0 without traversing
-; the filesystem: the source header, then every option, with built-in defaults
-; commented out and settings you supplied uncommented, so the output is valid
-; config syntax and can be redirected into a config file. A value the file
-; rejects (--color always, --quote always) prints as a comment with a note.
+; --show-config, --config, --no-config, --stats, --path and "--" are
+; command-line only, and a positional PATH or PATTERN is rejected in the file.
+; --show-config prints the resolved configuration to stdout, then exits 0
+; without traversing the filesystem: the source header, then every option,
+; with built-in defaults commented out and settings you supplied uncommented,
+; so the output is valid config syntax and can be redirected into a config
+; file. A value the file rejects (--color always, --quote always) prints as a
+; comment with a note.
 ; The layers are the built-in defaults, then the file, then the command line:
 ; a mode (hidden, gitignore) set on the command line replaces the file's, a
 ; scalar (--separator, --limit, --case) is overwritten, a command-line --type
@@ -169,6 +170,22 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ; --color and --quote are off in this mode and the separator must be exactly
 ; one newline. The payload is measured before a block is chosen, so --limit
 ; output stays an exact byte prefix.
+;
+; --stats prints a fixed counter block to stderr after the search, leaving
+; stdout and the exit code unchanged. Every encountered entry gets exactly one
+; disposition, so a completed traversal closes:
+;   encountered = emitted + pattern + type + gitignore + hidden + exclude-name
+;               + metadata + depth + path-too-long
+; symlinks not followed and unreadable dirs are informational and outside the
+; identity. Every counter is printed even when zero, in fixed order. A numeric
+; --limit that is reached prints only the header, emitted and the stopped
+; completion, because the writer kills the workers mid-flight; --limit 0 is the
+; same with emitted 0 and wins over --depth=..0, which otherwise prints the
+; complete all-zero block. Counters are per-thread TSTATE increments, summed by
+; the main thread after emit_main returns (no atomics: every increment precedes
+; its group's mark_done). The fd-2 write is best effort: a failed write changes
+; neither stdout nor the exit code. --stats is command-line only; a config line
+; is rejected like --jsonl, and --show-config prints a note for it.
 ; shortcut: an error raised by a worker that ran ahead of the writer (tree or
 ;   directory too large) still exits 1, so a capped run on a tree that triggers
 ;   one may exit 0 or 1 depending on timing.
@@ -337,6 +354,18 @@ struc TSTATE
   .blk_free:  resq 1                ; blocks the writer gave back to us
   .parent_fd: resq 1                ; handed to the next walk_dir: open relative to it (-1: by path)
   .child_name: resq 1               ; ... the entry name to open there
+  .st_enc:    resq 1                ; --stats: encountered dirent names
+  .st_emit:   resq 1                ; --stats: results written to stdout
+  .st_pat:    resq 1                ; --stats: rejected by PATTERN
+  .st_type:   resq 1                ; --stats: rejected by --type/--exclude-type
+  .st_ig:     resq 1                ; --stats: rejected by an ignore rule
+  .st_hid:    resq 1                ; --stats: rejected by --no-hidden
+  .st_excl:   resq 1                ; --stats: rejected by --exclude-name
+  .st_meta:   resq 1                ; --stats: .git/.jj pruned by --gitignore
+  .st_depth:  resq 1                ; --stats: matched, below the --depth lower bound
+  .st_long:   resq 1                ; --stats: path would exceed PATH_MAX
+  .st_sym:    resq 1                ; --stats: DT_LNK entries not followed
+  .st_unread: resq 1                ; --stats: child directories not opened
 endstruc
 %define path_buf   TSTATE.path_buf
 %define statbuf    TSTATE.statbuf
@@ -609,6 +638,7 @@ section .rodata
     no_long     db "--no-hidden", 0
     abs_long    db "--absolute", 0
     jsonl_long  db "--jsonl", 0
+    stats_long  db "--stats", 0
     rel_long    db "--relative", 0
     path_long   db "--path", 0
     path_eq     db "--path=", 0      ; 7 bytes of prefix
@@ -632,6 +662,39 @@ section .rodata
     sc_quote_auto db "--quote=auto", 10, 0
     sc_quote_always_note db "# --quote=always (command line only, not allowed in a config file)", 10, 0
     sc_jsonl_note db "# --jsonl (command line only, not allowed in a config file)", 10, 0
+    sc_stats_note db "# --stats (command line only, not allowed in a config file)", 10, 0
+; --stats block: a prefix per counter, the record of which TSTATE counter it
+; sums, and the two completion lines. Every counter is printed, zero included.
+    s_hdr       db "zfind: stats", 10, 0
+    s_enc       db "  encountered: ", 0
+    s_emit      db "  emitted: ", 0
+    s_pat       db "  filtered pattern: ", 0
+    s_type      db "  filtered type: ", 0
+    s_ig        db "  filtered gitignore: ", 0
+    s_hid       db "  filtered hidden: ", 0
+    s_excl      db "  filtered exclude-name: ", 0
+    s_meta      db "  filtered metadata: ", 0
+    s_depth     db "  filtered depth: ", 0
+    s_long      db "  filtered path-too-long: ", 0
+    s_sym       db "  symlinks not followed: ", 0
+    s_unread    db "  unreadable dirs: ", 0
+    s_complete  db "  completion: complete", 10, 0
+    s_nl        db 10, 0
+    s_stopped   db 10, "  completion: stopped (result limit reached)", 10, 0
+    align 8
+    stats_fields:                       ; prefix, offset into stats_totals
+        dq s_enc,   0
+        dq s_emit,  8
+        dq s_pat,   16
+        dq s_type,  24
+        dq s_ig,    32
+        dq s_hid,   40
+        dq s_excl,  48
+        dq s_meta,  56
+        dq s_depth, 64
+        dq s_long,  72
+        dq s_sym,   80
+        dq s_unread, 88
     sc_quote_never db "--quote=never", 10, 0
     sc_sep_pfx   db "--separator=", 0
     sc_hid       db "--hidden", 10, 0
@@ -687,7 +750,7 @@ section .rodata
                db "             [--exclude-name NAME]... [--exclude-type TYPE]", 10
                db "             [--limit N|none] [--type TYPE] [--depth RANGE]", 10
                db "             [--color auto|always|never] [--quote auto|always|never]", 10
-               db "             [--jsonl] [--absolute | --relative]", 10
+               db "             [--jsonl] [--stats] [--absolute | --relative]", 10
                db "             [--config PATH | --no-config]", 10, 10
                db "Search a directory tree for entries whose name contains", 10
                db "PATTERN, a literal substring (no regex or glob). By default, matching", 10
@@ -724,8 +787,8 @@ section .rodata
                db "Command-line options override the file, except --exclude-name, which adds", 10
                db "to it, and --exclude-type, which also adds; a command-line --type replaces", 10
                db "the file's --type values.", 10
-               db "--config, --no-config, --show-config, --path and --jsonl are", 10
-               db "command-line only.", 10, 10
+               db "--config, --no-config, --show-config, --path, --jsonl and --stats", 10
+               db "are command-line only.", 10, 10
                db "Hidden entries are searched like any other, .git and .jj included; --no-hidden", 10
                db "skips entries whose name starts with . and everything inside them.", 10
                db "--hidden states the default explicitly; combining the two is an error.", 10
@@ -755,6 +818,7 @@ section .rodata
                db "                      type; no color or quoting; invalid UTF-8", 10
                db "                      becomes U+FFFD; command-line only; needs a", 10
                db "                      single-newline separator", 10
+               db "  --stats             print traversal and filtering counters to stderr", 10
                db "  --exclude-name NAME repeatable; skip entries whose basename is exactly NAME", 10
                db "                      case-sensitive; no glob or '/'", 10
                db "                      also --exclude-name=NAME; matching dirs are pruned", 10
@@ -849,6 +913,10 @@ section .bss
     lim_left:    resq 1               ; writer-only remaining results; -1 = no limit or UINT64_MAX
     limit_given: resq 1               ; read-only after parsing: 1 = a numeric --limit is in force
     limit_mode:  resq 1               ; read-only after startup: 1 = frame results
+    lim_total:   resq 1               ; the limit as parsed: the stopped --stats line reports it
+    stats_len:   resq 1               ; --stats: bytes built in stats_buf
+    stats_totals: resq 12             ; --stats: sums of the TSTATE counters
+    stats_buf:   resb 1024            ; --stats: the block being written to fd 2
     depth_min:   resq 1               ; read-only after parsing: shallowest depth to print
     depth_max:   resq 1               ; read-only after parsing: deepest depth to print; -1 = unlimited
     parsed_pat:  resq 1               ; CLI/parser: pattern candidate
@@ -884,6 +952,7 @@ section .bss
                                       ;   cfg_color while the command line is parsed
     quote_on:   resb 1                ; resolved once at startup: 1 = quote results
     jsonl_mode: resb 1                ; 1 = --jsonl: one JSON object per result
+    flag_stats: resb 1                ; 1 = --stats: print the counters to stderr
     res_type:   resb 32                ; --type bitset: bit index is the canonical
                                        ;   category's d_type value, plus TYPE_B;
                                        ;   so TYPE_D/F/L/B are the masks
@@ -1101,6 +1170,19 @@ _start:
     mov rax, SYS_exit_group
     syscall
 .exit_zero:                            ; --limit 0 or --depth=..0: nothing to walk
+    cmp byte [flag_stats], 0
+    je .ez_close
+    ; --limit 0 wins over --depth=..0: the depth test reaches this label first
+    cmp qword [limit_given], 0
+    je .ez_full
+    cmp qword [lim_left], 0
+    jne .ez_full
+    xor eax, eax                     ; emitted: 0
+    call stats_stopped
+    jmp .ez_close
+.ez_full:
+    call stats_zero                  ; static all-zero block, no TSTATE to sum
+.ez_close:
     mov rdi, [root_fd]
     test rdi, rdi
     js .ez_nofd
@@ -1191,6 +1273,8 @@ _start:
     cmp qword [lim_left], 0          ; --limit 0 exits before fstat, mmap and threads
     je .exit_zero
     mov qword [limit_mode], 1        ; immutable from here on: print_entry frames results
+    mov rax, [lim_left]
+    mov [lim_total], rax             ; --stats: a stopped run reports this value
 .no_limit_mode:
 
     ; .gitignore applies only inside a repository, and only when
@@ -1362,6 +1446,10 @@ _start:
     jmp .spawn_loop
 .spawned:
     call emit_main                   ; the main thread only writes
+    cmp byte [flag_stats], 0
+    je .stats_done
+    call stats_full                  ; a limited run that never stopped lands here too
+.stats_done:
     xor edi, edi                     ; every normal path exits 0, even no match
     mov rax, SYS_exit_group
     syscall
@@ -1510,6 +1598,10 @@ parse_args:
     lea rsi, [jsonl_long]
     call streq
     je .opt_jsonl
+    mov rdi, [rbp+r12*8]
+    lea rsi, [stats_long]
+    call streq
+    je .opt_stats
     mov rdi, [rbp+r12*8]
     lea rsi, [rel_long]
     call streq
@@ -1746,6 +1838,11 @@ parse_args:
 
 .opt_jsonl:
     mov byte [jsonl_mode], 1
+    inc r12
+    jmp .args_loop
+
+.opt_stats:
+    mov byte [flag_stats], 1
     inc r12
     jmp .args_loop
 
@@ -2528,6 +2625,9 @@ cfg_line:
     lea rsi, [jsonl_long]
     call streq
     je bad_cfg_cli
+    lea rsi, [stats_long]
+    call streq
+    je bad_cfg_cli
     mov [r10], r8b                   ; put it back
     test r8b, r8b
     jz .one                          ; "--name" alone: flag, or a value the parser will miss
@@ -3145,8 +3245,14 @@ sc_emit_options:
     cmp byte [sc_pass], 0
     je .show_case
     cmp byte [jsonl_mode], 0
-    je .show_case
+    je .show_stats
     lea rsi, [sc_jsonl_note]
+    call show_cstr
+.show_stats:
+    ; Likewise command-line only, and likewise no default line
+    cmp byte [flag_stats], 0
+    je .show_case
+    lea rsi, [sc_stats_note]
     call show_cstr
 
 .show_case:
@@ -3614,6 +3720,8 @@ sc_has_user_lines:
     cmp byte [abs_mode], 0
     jne .yes
     cmp byte [jsonl_mode], 0
+    jne .yes
+    cmp byte [flag_stats], 0
     jne .yes
     cmp byte [type_seen], 0
     jne .yes
@@ -4817,6 +4925,11 @@ out_put:                                ; rdi = bytes, rsi = length
     dec qword [lim_left]
     jnz .frames
     call out_flush
+    cmp byte [flag_stats], 0
+    je .limit_exit
+    mov rax, [lim_total]             ; the traversal counters would be a race
+    call stats_stopped
+.limit_exit:
     xor edi, edi
     mov eax, SYS_exit_group          ; exit_group: workers die with us
     syscall
@@ -6455,6 +6568,7 @@ print_entry:
     mov rax, [depth_min]
     cmp qword [r14+f_deep], rax
     jb .skip_depth                   ; below the lower bound: not a result
+    inc qword [r14+TSTATE.st_emit]
     push rbx
     push rbp
     push r12
@@ -6626,6 +6740,7 @@ print_entry:
     pop rbx
     ret
 .skip_depth:
+    inc qword [r14+TSTATE.st_depth]
     ret
 print_entry.end_func:
 
@@ -7972,6 +8087,24 @@ resolve_type.end_func:
     global entry_pipeline:function (entry_pipeline.end_func - entry_pipeline)
 entry_pipeline:
     push rdi                         ; resolved type; calls below eat edi
+    ; A non-directory that fails the pattern is settled before the ignore
+    ; rules, as the parse prefilter settles known files: an ignored file that
+    ; cannot match is counted under pattern, not gitignore (and no ignore
+    ; path is built for it). --stats only; the result set is unchanged.
+    test r13b, r13b
+    jnz .ignore_chain
+    test byte [r12-1], 1             ; parse-time cached name match
+    jnz .ignore_chain
+    mov rdx, [pat_len]
+    test rdx, rdx
+    jz .ignore_chain
+    mov rdi, r12
+    mov rsi, [pat_ptr]
+    call name_match
+    test al, al
+    jz .pat_skip
+    or byte [r12-1], 1               ; remember it: .check_match would repeat it
+.ignore_chain:
     mov rax, [r14+ig_chain]
     test rax, rax
     jz .check_match
@@ -7983,7 +8116,9 @@ entry_pipeline:
     mov rdx, r13
     call ig_ignored
     test al, al
-    jnz .skip
+    jz .check_match
+    inc qword [r14+TSTATE.st_ig]
+    jmp .skip
 .check_match:
     test byte [r12-1], 1             ; parse-time cached name match
     jnz .name_ok
@@ -7994,7 +8129,7 @@ entry_pipeline:
     mov rsi, [pat_ptr]
     call name_match                  ; directories and unknown types only
     test al, al
-    jz .proceed
+    jz .pat_proceed
 .name_ok:
     cmp byte [type_filter], 0
     je .matched
@@ -8007,7 +8142,7 @@ entry_pipeline:
     mov edi, [rsp]
     call type_ok
     test al, al
-    jz .proceed
+    jz .type_proceed
 .matched:
     call walk_dir.mkpath             ; print_entry() wants the path
     test rbp, rbp
@@ -8018,6 +8153,15 @@ entry_pipeline:
 .proceed:
     add rsp, 8
     ret
+.pat_proceed:                        ; --stats: matched nothing, but may still walk
+    inc qword [r14+TSTATE.st_pat]
+    jmp .proceed
+.pat_skip:                           ; --stats: a non-directory cannot walk
+    inc qword [r14+TSTATE.st_pat]
+    jmp .skip
+.type_proceed:
+    inc qword [r14+TSTATE.st_type]
+    jmp .proceed
 .skip:
     xor r13d, r13d                   ; the caller's descent test skips it
     add rsp, 8
@@ -8081,6 +8225,22 @@ walk_wide:
 .have_type:
     movzx r13d, byte [r12-2]
     mov [rsp+40], r13
+    ; A non-directory that fails the pattern is settled before the ignore
+    ; rules, as the parse prefilter settles known files.
+    cmp r13b, DT_DIR
+    je .ignore_chain
+    test byte [r12-1], 1
+    jnz .ignore_chain
+    mov rdx, [pat_len]
+    test rdx, rdx
+    jz .ignore_chain
+    mov rdi, r12
+    mov rsi, [pat_ptr]
+    call name_match
+    test al, al
+    jz .pat_early
+    or byte [r12-1], 1
+.ignore_chain:
     mov rax, [r14+ig_chain]
     test rax, rax
     jz .no_ignore
@@ -8098,7 +8258,9 @@ walk_wide:
     sete dl
     call ig_ignored
     test al, al
-    jnz .ignored
+    jz .no_ignore
+    inc qword [r14+TSTATE.st_ig]     ; --stats: only the rule branch counts here
+    jmp .ignored
 .no_ignore:
     xor r13d, r13d                   ; match flag
     test byte [r12-1], 1
@@ -8110,7 +8272,7 @@ walk_wide:
     mov rsi, [pat_ptr]
     call name_match
     test al, al
-    jz .match_done
+    jz .pat_reject
 .type_gate:
     cmp byte [type_filter], 0
     je .matched
@@ -8127,9 +8289,19 @@ walk_wide:
     movzx edi, byte [rsp+40]
     call type_ok
     test al, al
-    jz .match_done
+    jz .type_reject
 .matched:
     mov r13d, 2
+    jmp .match_done
+.pat_early:                          ; --stats: a non-directory cannot walk
+    inc qword [r14+TSTATE.st_pat]
+    xor r13d, r13d
+    jmp .match_done
+.pat_reject:                         ; --stats: flag 0 still walks a directory
+    inc qword [r14+TSTATE.st_pat]
+    jmp .match_done
+.type_reject:
+    inc qword [r14+TSTATE.st_type]
 .match_done:
     mov rax, [rsp+24]
     mov [rax+r15], r13b
@@ -8276,7 +8448,7 @@ walk_dir:
     xor r10d, r10d
     syscall
     test rax, rax
-    js .fin                          ; unreadable child: fd skips it
+    js .open_fail                    ; unreadable child: fd skips it
     mov [rsp+40], rax
 .opened:
     mov rax, SYS_getdents64
@@ -8300,6 +8472,10 @@ walk_dir:
 %ifdef FORCE_UNKNOWN_TYPE
     xor r8d, r8d                     ; test hook: every type unknown, so lstat
 %endif
+    cmp r8b, DT_LNK                  ; --stats: walker policy, not a disposition
+    jne .not_link
+    inc qword [r14+TSTATE.st_sym]
+.not_link:
     lea r15, [rsi+19]                ; d_name
     cmp byte [r15], '.'
     jne .visible
@@ -8313,6 +8489,7 @@ walk_dir:
     cmp byte [r15+2], 0
     je .pskip                        ; ".."
 .hidname:
+    inc qword [r14+TSTATE.st_enc]    ; --stats: a dot-entry name was read
     ; A dot-entry may walk like any other (the gate below decides), but one
     ; of them matters in every mode: .gitignore. Note that the directory
     ; lists one, so load_ignore opens a file only then; without this, every
@@ -8354,15 +8531,18 @@ walk_dir:
     cmp dword [r15], '.git'          ; 4 chars, packed little-endian
     jne .gate_jj
     cmp byte [r15+4], 0
-    je .pskip                        ; untracked by construction: never
+    je .meta_skip                    ; untracked by construction: never
                                      ;   collected, never descended into
 .gate_jj:
     cmp dword [r15], '.jj'           ; '.jj\0' packed little-endian (4 bytes)
-    je .pskip
+    je .meta_skip
 .gate_hid:
     cmp byte [hid_mode], 2
-    je .pskip                        ; --no-hidden: hidden entries stay hidden
-.visible:                            ; default falls through: the dot-entry
+    je .hid_skip                     ; --no-hidden: hidden entries stay hidden
+    jmp .visible_go                  ; a dot-entry that passed: already counted
+.visible:                            ; non-dot names enter here, counted below
+    inc qword [r14+TSTATE.st_enc]
+.visible_go:                         ; default falls through: the dot-entry
                                      ; joins the visible path like any other
     xor edx, edx
 .exclude_check:
@@ -8371,7 +8551,7 @@ walk_dir:
     mov rdi, r15
     mov rsi, [excl_names+rdx*8]
     call streq
-    je .pskip
+    je .excl_skip
     inc rdx
     jmp .exclude_check
 .not_excluded:
@@ -8388,9 +8568,9 @@ walk_dir:
     bt qword [res_type], r8
     jc .type_visible
     cmp r8b, DT_LNK                  ; b keeps links for type_ok to test
-    jne .pskip
+    jne .type_skip
     test qword [res_type], TYPE_B
-    jz .pskip
+    jz .type_skip
 .type_visible:
     ; Directories and unknown types were kept above; only known non-directories
     ; reach this pattern prefilter.
@@ -8401,7 +8581,7 @@ walk_dir:
     mov rsi, [pat_ptr]
     call name_match                  ; keeps r8-r11, r15; rsi is reloaded below
     test al, al
-    jz .pskip
+    jz .pat_skip
     or r8d, 0x100                    ; separate cached-match metadata byte
 .keep:
     mov rdi, [r14+TSTATE.tab_n]      ; room first: grow_table keeps r8-r11, r15
@@ -8418,6 +8598,22 @@ walk_dir:
     lea rax, [rax+2]                 ; two metadata bytes precede the name
     mov [rdi+8], rax
     inc qword [r14+TSTATE.tab_n]
+    jmp .pskip
+; --stats: one target per rejection reason; . and .. jump straight to .pskip
+.meta_skip:
+    inc qword [r14+TSTATE.st_meta]
+    jmp .pskip
+.hid_skip:
+    inc qword [r14+TSTATE.st_hid]
+    jmp .pskip
+.excl_skip:
+    inc qword [r14+TSTATE.st_excl]
+    jmp .pskip
+.type_skip:
+    inc qword [r14+TSTATE.st_type]
+    jmp .pskip
+.pat_skip:
+    inc qword [r14+TSTATE.st_pat]
 .pskip:
     mov rsi, r11
     add rsi, r9
@@ -8439,7 +8635,10 @@ walk_dir:
     jmp .parse
 .read_error:
     cmp qword [rsp+72], 0
-    je .collected                    ; child-directory errors keep the old skip
+    jne .read_die
+    inc qword [r14+TSTATE.st_unread] ; child-directory errors keep the old skip
+    jmp .collected
+.read_die:
     neg rax
     mov edx, eax
     lea rdi, [r14+path_buf]
@@ -8681,9 +8880,13 @@ walk_dir:
     mov [r14+ign_entry], rdi
     ret
 .over:
+    inc qword [r14+TSTATE.st_long]   ; --stats: the one site every overflow reaches
     mov rbp, -1                      ; too long to open: the caller skips it
     mov qword [r14+ign_entry], 0
     ret
+.open_fail:
+    inc qword [r14+TSTATE.st_unread] ; --stats: a child directory never opened
+    jmp .fin
 .fin:
     mov rdi, [rsp+40]
     test rdi, rdi
@@ -8783,3 +8986,174 @@ walk_range:
     pop rbx
     ret
 walk_range.end_func:
+
+; --stats: the block writer. The main thread is the only caller, after the
+; workers' counters stopped changing (each increment precedes the group's
+; mark_done, and emit_main returns only after every group is popped), so the
+; sums need no atomics or locks. Every helper writes into stats_buf; the one
+; write to fd 2 is best effort, because stderr is not part of the exit status.
+; shortcut: the appends do not check the 1024-byte stats_buf; the worst case
+;   is 526 bytes (13-byte header, 12 rows of a label, 20 digits and a newline,
+;   a 23-byte completion), so grow it with any new counter.
+    global stats_put:function (stats_put.end_func - stats_put)
+stats_put:                              ; rsi = NUL-terminated string
+    mov rdi, [stats_len]
+    lea rdx, [stats_buf]
+    add rdi, rdx
+.loop:
+    mov al, [rsi]
+    test al, al
+    jz .done
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    jmp .loop
+.done:
+    lea rdx, [stats_buf]
+    sub rdi, rdx
+    mov [stats_len], rdi
+    ret
+stats_put.end_func:
+
+    global stats_u64:function (stats_u64.end_func - stats_u64)
+stats_u64:                              ; rax = value; appends its decimal form
+    mov rdi, [stats_len]
+    lea rcx, [stats_buf]
+    add rdi, rcx
+    mov r8, rdi                     ; first digit; digits are written reversed
+    mov rcx, 10
+.digit:
+    xor edx, edx
+    div rcx
+    add dl, '0'
+    mov [rdi], dl
+    inc rdi
+    test rax, rax
+    jnz .digit
+    lea rsi, [rdi-1]
+.rev:
+    cmp r8, rsi
+    jae .done
+    mov al, [r8]
+    mov dl, [rsi]
+    mov [r8], dl
+    mov [rsi], al
+    inc r8
+    dec rsi
+    jmp .rev
+.done:
+    lea rcx, [stats_buf]
+    sub rdi, rcx
+    mov [stats_len], rdi
+    ret
+stats_u64.end_func:
+
+    global stats_flush:function (stats_flush.end_func - stats_flush)
+stats_flush:                            ; write stats_buf to fd 2; errors are ignored
+    push rbx
+    xor ebx, ebx
+.loop:
+    mov rdx, [stats_len]
+    cmp rbx, rdx
+    jae .done
+    mov rax, SYS_write
+    mov edi, 2
+    lea rsi, [stats_buf]
+    add rsi, rbx
+    sub rdx, rbx
+    syscall
+    test rax, rax
+    jg .wrote
+    cmp rax, -4                      ; -EINTR: retry without losing progress
+    je .loop
+    jmp .done                        ; a closed or full stderr changes nothing
+.wrote:
+    add rbx, rax
+    jmp .loop
+.done:
+    mov qword [stats_len], 0
+    pop rbx
+    ret
+stats_flush.end_func:
+
+    global stats_full:function (stats_full.end_func - stats_full)
+stats_full:                             ; complete traversal: sum every worker
+    lea rdi, [stats_totals]
+    xor eax, eax
+    mov ecx, 12
+    rep stosq
+    mov rsi, [tstate_map]
+    mov rcx, [nthreads]
+    test rcx, rcx
+    jz .block
+.thread:
+    mov rax, [rsi+TSTATE.st_enc]
+    add [stats_totals+0], rax
+    mov rax, [rsi+TSTATE.st_emit]
+    add [stats_totals+8], rax
+    mov rax, [rsi+TSTATE.st_pat]
+    add [stats_totals+16], rax
+    mov rax, [rsi+TSTATE.st_type]
+    add [stats_totals+24], rax
+    mov rax, [rsi+TSTATE.st_ig]
+    add [stats_totals+32], rax
+    mov rax, [rsi+TSTATE.st_hid]
+    add [stats_totals+40], rax
+    mov rax, [rsi+TSTATE.st_excl]
+    add [stats_totals+48], rax
+    mov rax, [rsi+TSTATE.st_meta]
+    add [stats_totals+56], rax
+    mov rax, [rsi+TSTATE.st_depth]
+    add [stats_totals+64], rax
+    mov rax, [rsi+TSTATE.st_long]
+    add [stats_totals+72], rax
+    mov rax, [rsi+TSTATE.st_sym]
+    add [stats_totals+80], rax
+    mov rax, [rsi+TSTATE.st_unread]
+    add [stats_totals+88], rax
+    add rsi, TSTATE_STRIDE
+    dec rcx
+    jnz .thread
+.block:
+    lea rsi, [s_hdr]
+    call stats_put
+    lea rbx, [stats_fields]
+    mov r12d, 12
+.field:
+    mov rsi, [rbx]
+    call stats_put
+    mov rax, [rbx+8]
+    mov rax, [stats_totals+rax]
+    call stats_u64
+    lea rsi, [s_nl]
+    call stats_put
+    add rbx, 16
+    dec r12d
+    jnz .field
+    lea rsi, [s_complete]
+    call stats_put
+    jmp stats_flush
+stats_full.end_func:
+
+    global stats_zero:function (stats_zero.end_func - stats_zero)
+stats_zero:                             ; --depth=..0: every counter is zero
+    lea rdi, [stats_totals]
+    xor eax, eax
+    mov ecx, 12
+    rep stosq
+    jmp stats_full.block
+stats_zero.end_func:
+
+    global stats_stopped:function (stats_stopped.end_func - stats_stopped)
+stats_stopped:                          ; rax = emitted: the three-line block
+    push rax
+    lea rsi, [s_hdr]
+    call stats_put
+    lea rsi, [s_emit]
+    call stats_put
+    pop rax
+    call stats_u64
+    lea rsi, [s_stopped]
+    call stats_put
+    jmp stats_flush
+stats_stopped.end_func:
