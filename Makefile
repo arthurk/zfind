@@ -38,7 +38,7 @@ else
 endif
 
 # ---------- targets ----------
-.PHONY: all run clean testdata test test-quiet release bench cqa
+.PHONY: all run clean testdata test test-quiet test-fast release bench cqa
 
 all: $(BIN)
 
@@ -150,6 +150,20 @@ test-quiet:
 	@$(MAKE) --no-print-directory -s test \
 		PYTEST="$(if $(RAILS),scripts/rails.sh suite -- pytest,pytest)" \
 		PYTEST_ARGS="-o addopts= -q --no-header --tb=short -rfE --strict-markers --strict-config $$T"
+
+# Fast local loop: only the default binary and the mutants are built, and
+# `binary` tests run on the parallel build alone. ZFIND_BUILDS can widen the
+# selection; tests needing unbuilt serial/unknown/range binaries skip.
+test-fast: $(BIN) $(MUTANT_BINS)
+	@ZFIND=$(abspath $(BIN)) \
+	ZFIND_MUTANT_LEN=$(abspath $(MUTANT_LEN)) \
+	ZFIND_MUTANT_SHR=$(abspath $(MUTANT_SHR)) \
+	ZFIND_MUTANT_OVER=$(abspath $(MUTANT_OVER)) \
+	ZFIND_MUTANT_SIZE=$(abspath $(MUTANT_SIZE)) \
+	ZFIND_MUTANT_ALLOC=$(abspath $(MUTANT_ALLOC)) \
+	$(if $(RAILS),$(RAILS) suite -- ,)$(PYTEST) $(PYTEST_ARGS) \
+		-o addopts= -q --no-header --tb=short -rfE --strict-markers --strict-config \
+		--builds=$(or $(ZFIND_BUILDS),parallel) $$T
 
 # Development-only measurements of the current checkout; both write under
 # build/bench/ only. bench needs hyperfine (from the devshell), cqa needs
