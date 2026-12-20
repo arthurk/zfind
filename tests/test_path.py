@@ -85,40 +85,40 @@ DOT_LISTING = [
 
 class TestPositionalClassification:
     def test_bare_name_is_a_pattern_even_when_a_directory_matches(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        res = run_in(binary, tree, "src")
+        res = run_in(zfind_path, tree, "src")
         assert res == Result(out=b"src/\n", err=b"", status=0)
 
     def test_existing_path_with_a_slash_is_the_starting_directory(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "./src") == Result(
+        assert run_in(zfind_path, tree, "./src") == Result(
             out=b"".join(name + b"\n" for name in DOT_SRC_LISTING), err=b"", status=0
         )
 
     def test_trailing_slash_is_stripped_from_the_display_root(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "./src/") == Result(
+        assert run_in(zfind_path, tree, "./src/") == Result(
             out=b"".join(name + b"\n" for name in DOT_SRC_LISTING), err=b"", status=0
         )
 
     def test_trailing_slash_without_a_dot_prefix_is_stripped(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "src/") == Result(
+        assert run_in(zfind_path, tree, "src/") == Result(
             out=b"".join(name + b"\n" for name in SRC_LISTING), err=b"", status=0
         )
 
-    def test_dot_is_a_starting_directory(self, binary: Path, tree: Path):
-        res = run_in(binary, tree, ".")
+    def test_dot_is_a_starting_directory(self, zfind_path: Path, tree: Path):
+        res = run_in(zfind_path, tree, ".")
         assert res == Result(
             out=b"".join(name + b"\n" for name in DOT_LISTING), err=b"", status=0
         )
 
-    def test_dot_dot_is_a_starting_directory(self, binary: Path, tree: Path):
-        res = run_in(binary, tree / "src", "..")
+    def test_dot_dot_is_a_starting_directory(self, zfind_path: Path, tree: Path):
+        res = run_in(zfind_path, tree / "src", "..")
         expected = [
             name.replace(b"./", b"../") for name in DOT_LISTING
         ]
@@ -127,7 +127,7 @@ class TestPositionalClassification:
         )
 
     def test_double_dash_forces_a_literal_dot_pattern(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         dots = tmp_path / "dots"
         (dots / "dir").mkdir(parents=True)
@@ -135,12 +135,12 @@ class TestPositionalClassification:
         (dots / "plain").write_bytes(b"")
         (dots / "dir" / "c.d").write_bytes(b"")
 
-        res = run_in(binary, dots, "--", ".")
+        res = run_in(zfind_path, dots, "--", ".")
         assert res == Result(out=b"a.b\ndir/c.d\n", err=b"", status=0)
 
-    def test_absolute_path_is_preserved_verbatim(self, binary: Path, tree: Path):
+    def test_absolute_path_is_preserved_verbatim(self, zfind_path: Path, tree: Path):
         root = str(tree / "src")
-        res = run_in(binary, tree, root)
+        res = run_in(zfind_path, tree, root)
         expected = [
             f"{root}/keep.txt".encode(),
             f"{root}/nested/".encode(),
@@ -150,100 +150,100 @@ class TestPositionalClassification:
             out=b"".join(name + b"\n" for name in expected), err=b"", status=0
         )
 
-    def test_path_comes_before_pattern(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "./src", "keep") == Result(
+    def test_path_comes_before_pattern(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "./src", "keep") == Result(
             out=b"./src/keep.txt\n", err=b"", status=0
         )
 
     def test_first_of_two_positionals_is_a_path_without_a_slash(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "src", "keep") == Result(
+        assert run_in(zfind_path, tree, "src", "keep") == Result(
             out=b"src/keep.txt\n", err=b"", status=0
         )
 
     def test_pattern_before_path_is_a_starting_path_error(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "keep", "./src") == failed(
+        assert run_in(zfind_path, tree, "keep", "./src") == failed(
             b"zfind: starting path 'keep' does not exist\n"
         )
 
     def test_double_dash_before_a_path_like_token_keeps_it_literal(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "--", "./src") == Result(
+        assert run_in(zfind_path, tree, "--", "./src") == Result(
             out=b"", err=b"", status=0
         )
-        assert run_in(binary, tree, "--", "a/b") == Result(
+        assert run_in(zfind_path, tree, "--", "a/b") == Result(
             out=b"", err=b"", status=0
         )
 
     def test_second_of_two_positionals_is_never_a_path_candidate(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
         # Both tokens name directories; the second is still the pattern.
-        assert run_in(binary, tree, "./build", "build") == Result(
+        assert run_in(zfind_path, tree, "./build", "build") == Result(
             out=b"./build/build/\n", err=b"", status=0
         )
         # A path-like second token is a pattern, never a second candidate.
-        assert run_in(binary, tree, "./build", "./src") == Result(
+        assert run_in(zfind_path, tree, "./build", "./src") == Result(
             out=b"", err=b"", status=0
         )
 
         # A missing first token is a path error, not a fallback to a pattern.
-        assert run_in(binary, tree, "./missing", "./absent") == failed(
+        assert run_in(zfind_path, tree, "./missing", "./absent") == failed(
             b"zfind: starting path './missing' does not exist\n"
         )
 
     def test_missing_automatic_candidate_falls_back_to_a_pattern(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
         # A missing candidate with no other positional token is just a pattern.
-        assert run_in(binary, tree, "./missing") == Result(
+        assert run_in(zfind_path, tree, "./missing") == Result(
             out=b"", err=b"", status=0
         )
 
     def test_non_directory_automatic_candidate_falls_back_to_a_pattern(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "./top.txt") == Result(
+        assert run_in(zfind_path, tree, "./top.txt") == Result(
             out=b"", err=b"", status=0
         )
 
     def test_two_positionals_never_fall_back_to_a_pattern(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "./missing", "top") == failed(
+        assert run_in(zfind_path, tree, "./missing", "top") == failed(
             b"zfind: starting path './missing' does not exist\n"
         )
-        assert run_in(binary, tree, "top", "./missing") == failed(
+        assert run_in(zfind_path, tree, "top", "./missing") == failed(
             b"zfind: starting path 'top' does not exist\n"
         )
 
-    def test_explicit_path_accepts_only_one_pattern(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "--path", "src", "a", "b") == failed(
+    def test_explicit_path_accepts_only_one_pattern(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "--path", "src", "a", "b") == failed(
             quoted("b")
         )
 
-    def test_double_dash_accepts_only_one_pattern(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "--", "a", "b") == failed(quoted("b"))
+    def test_double_dash_accepts_only_one_pattern(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "--", "a", "b") == failed(quoted("b"))
 
     def test_double_dash_after_a_positional_is_rejected(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "./src", "--", "foo") == failed(
+        assert run_in(zfind_path, tree, "./src", "--", "foo") == failed(
             b"zfind: unexpected argument '--'\n"
         )
 
-    def test_option_after_a_positional_is_rejected(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "./src", "--limit", "1") == failed(
+    def test_option_after_a_positional_is_rejected(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "./src", "--limit", "1") == failed(
             quoted("--limit")
         )
-        assert run_in(binary, tree, "top", "--limit", "1") == failed(
+        assert run_in(zfind_path, tree, "top", "--limit", "1") == failed(
             quoted("--limit")
         )
-        assert run_in(binary, tree, "src", "--path", "other") == failed(
+        assert run_in(zfind_path, tree, "src", "--path", "other") == failed(
             quoted("--path")
         )
 
@@ -259,9 +259,9 @@ class TestExplicitPathOption:
         ],
     )
     def test_both_spellings_select_the_root(
-        self, binary: Path, tree: Path, args: tuple[str, ...], pattern: str | None
+        self, zfind_path: Path, tree: Path, args: tuple[str, ...], pattern: str | None
     ):
-        res = run_in(binary, tree, *args)
+        res = run_in(zfind_path, tree, *args)
 
         expected = SRC_LISTING
         if pattern is not None:
@@ -271,49 +271,49 @@ class TestExplicitPathOption:
         )
 
     def test_slash_containing_positional_after_path_is_a_literal_pattern(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "--path", "src", "./other") == Result(
+        assert run_in(zfind_path, tree, "--path", "src", "./other") == Result(
             out=b"", err=b"", status=0
         )
 
-    def test_path_value_may_begin_with_a_dash(self, binary: Path, tree: Path):
+    def test_path_value_may_begin_with_a_dash(self, zfind_path: Path, tree: Path):
         dashed = tree / "-dir"
         dashed.mkdir()
         (dashed / "file").write_bytes(b"")
 
-        assert run_in(binary, tree, "--path", "-dir") == Result(
+        assert run_in(zfind_path, tree, "--path", "-dir") == Result(
             out=b"-dir/file\n", err=b"", status=0
         )
-        assert run_in(binary, tree, "--path=-dir") == Result(
+        assert run_in(zfind_path, tree, "--path=-dir") == Result(
             out=b"-dir/file\n", err=b"", status=0
         )
 
-    def test_path_value_is_not_parsed_as_an_option(self, binary: Path, tree: Path):
+    def test_path_value_is_not_parsed_as_an_option(self, zfind_path: Path, tree: Path):
         dashed = tree / "--hidden"
         dashed.mkdir()
         (dashed / "file").write_bytes(b"")
 
-        assert run_in(binary, tree, "--path", "--hidden") == Result(
+        assert run_in(zfind_path, tree, "--path", "--hidden") == Result(
             out=b"--hidden/file\n", err=b"", status=0
         )
 
     def test_help_prescan_still_wins_over_a_path_value(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "--no-config", "--path", "--help") == run_in(
-            binary, tree, "--no-config", "--help"
+        assert run_in(zfind_path, tree, "--no-config", "--path", "--help") == run_in(
+            zfind_path, tree, "--no-config", "--help"
         )
 
     def test_equals_form_keeps_help_as_a_literal_path(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "--path=--help") == failed(
+        assert run_in(zfind_path, tree, "--path=--help") == failed(
             b"zfind: starting path '--help' does not exist\n"
         )
 
     def test_path_consumes_the_next_token_even_for_config_names(
-        self, binary: Path, tree: Path, tmp_path: Path
+        self, zfind_path: Path, tree: Path, tmp_path: Path
     ):
         dashed = tree / "--config"
         dashed.mkdir()
@@ -322,7 +322,7 @@ class TestExplicitPathOption:
         # find_config must skip "--config" here instead of reading the pattern
         # as a config file (or combining it with --no-config).
         res = run_in(
-            binary, tree, "--no-config", "--path", "--config",
+            zfind_path, tree, "--no-config", "--path", "--config",
             str(tmp_path / "no-such-pattern"),
         )
         assert res == Result(out=b"", err=b"", status=0)
@@ -337,9 +337,9 @@ class TestExplicitPathOption:
         ],
     )
     def test_value_errors(
-        self, binary: Path, tree: Path, args: tuple[str, ...], diagnostic: bytes
+        self, zfind_path: Path, tree: Path, args: tuple[str, ...], diagnostic: bytes
     ):
-        assert run_in(binary, tree, *args) == failed(diagnostic)
+        assert run_in(zfind_path, tree, *args) == failed(diagnostic)
 
 
 class TestRootValidationAndOutput:
@@ -348,13 +348,13 @@ class TestRootValidationAndOutput:
         assert b"src/" not in result
         assert b"./src/" not in result
 
-    def test_explicit_missing_path_is_an_error(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "--path", "missing") == failed(
+    def test_explicit_missing_path_is_an_error(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "--path", "missing") == failed(
             b"zfind: starting path 'missing' does not exist\n"
         )
 
-    def test_explicit_non_directory_is_an_error(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "--path", "top.txt") == failed(
+    def test_explicit_non_directory_is_an_error(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "--path", "top.txt") == failed(
             b"zfind: starting path 'top.txt' is not a directory\n"
         )
 
@@ -379,24 +379,24 @@ class TestRootValidationAndOutput:
             b"zfind: cannot open starting path 'loop' (ELOOP)\n"
         )
 
-    def test_explicit_too_long_path_is_an_error(self, binary: Path, tree: Path):
+    def test_explicit_too_long_path_is_an_error(self, zfind_path: Path, tree: Path):
         token = "a" * 4096
-        assert run_in(binary, tree, "--path", token) == failed(
+        assert run_in(zfind_path, tree, "--path", token) == failed(
             f"zfind: starting path '{token}' is too long\n".encode()
         )
 
     def test_overlong_diagnostic_is_truncated_not_crashing(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        res = run_in(binary, tree, ".", "a", "x" * 130000)
+        res = run_in(zfind_path, tree, ".", "a", "x" * 130000)
         assert res == failed(
             b"zfind: unexpected argument '" + b"x" * 4548 + b"'\n"
         )
 
     def test_overlong_explicit_path_diagnostic_is_truncated(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        res = run_in(binary, tree, "--path", "a" * 5000)
+        res = run_in(zfind_path, tree, "--path", "a" * 5000)
         assert res == failed(
             b"zfind: starting path '" + b"a" * 4554 + b"' is too long\n"
         )
@@ -422,9 +422,9 @@ class TestRootValidationAndOutput:
             b"zfind: cannot open starting path './loop' (ELOOP)\n"
         )
 
-    def test_automatic_too_long_candidate_is_reported(self, binary: Path, tree: Path):
+    def test_automatic_too_long_candidate_is_reported(self, zfind_path: Path, tree: Path):
         token = "./" + "a" * 4094
-        assert run_in(binary, tree, token) == failed(
+        assert run_in(zfind_path, tree, token) == failed(
             b"zfind: cannot open starting path '" + token.encode()
             + b"' (ENAMETOOLONG)\n"
         )
@@ -469,25 +469,25 @@ class TestRootValidationAndOutput:
         assert res == failed(b"zfind: cannot read starting path 'src' (EIO)\n")
 
     def test_limit_zero_still_validates_an_explicit_path(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "--path", "missing", "--limit", "0") == failed(
+        assert run_in(zfind_path, tree, "--path", "missing", "--limit", "0") == failed(
             b"zfind: starting path 'missing' does not exist\n"
         )
-        assert run_in(binary, tree, "--path", "src", "--limit", "0") == Result(
+        assert run_in(zfind_path, tree, "--path", "src", "--limit", "0") == Result(
             out=b"", err=b"", status=0
         )
 
     def test_limit_zero_still_validates_a_positional_path(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
-        assert run_in(binary, tree, "--limit", "0", "./missing") == Result(
+        assert run_in(zfind_path, tree, "--limit", "0", "./missing") == Result(
             out=b"", err=b"", status=0
         )
-        assert run_in(binary, tree, "--limit", "0", "./missing", "top") == failed(
+        assert run_in(zfind_path, tree, "--limit", "0", "./missing", "top") == failed(
             b"zfind: starting path './missing' does not exist\n"
         )
-        assert run_in(binary, tree, "--limit", "0", "./src", "./other") == Result(
+        assert run_in(zfind_path, tree, "--limit", "0", "./src", "./other") == Result(
             out=b"", err=b"", status=0
         )
 
@@ -596,11 +596,11 @@ class TestPathGitignoreResolution:
 
 
 class TestPathConfigInteraction:
-    def test_find_config_skips_the_path_value(self, binary: Path, tree: Path):
+    def test_find_config_skips_the_path_value(self, zfind_path: Path, tree: Path):
         # "--config" is the value of --path, so it must not select a config
         # file.  The tree has no "--config" directory, so this still fails at
         # root validation, which proves the value was consumed as a path.
-        res = run_in(binary, tree, "--no-config", "--path", "--config", "x")
+        res = run_in(zfind_path, tree, "--no-config", "--path", "--config", "x")
         assert res == failed(
             b"zfind: starting path '--config' does not exist\n"
         )

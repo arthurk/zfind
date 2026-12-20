@@ -316,8 +316,8 @@ class TestTypeLinks:
             assert not [name for name in got if name.startswith(b"lnk_dir/")]
             assert not [name for name in got if name.startswith(b"big/ldir/")]
 
-    def test_the_equals_form_selects_the_same_links(self, binary: Path, links_tree: Path):
-        assert listing(binary, links_tree, "--type=l") == model(links_tree, {"l"})
+    def test_the_equals_form_selects_the_same_links(self, zfind_path: Path, links_tree: Path):
+        assert listing(zfind_path, links_tree, "--type=l") == model(links_tree, {"l"})
 
     @pytest.mark.parametrize("types", [
         pytest.param(("f",), id="files"),
@@ -379,14 +379,14 @@ class TestTypeLinks:
         assert res.status == 0, f"Command failed: {res}"
         assert res.out == b"".join(name + b"\0" for name in everything)
 
-    def test_help_lists_the_type_values(self, binary: Path, links_tree: Path):
-        res = run_in(binary, links_tree, "--help")
+    def test_help_lists_the_type_values(self, zfind_path: Path, links_tree: Path):
+        res = run_in(zfind_path, links_tree, "--help")
         assert b"--type TYPE" in res.out
         assert b"l|symlink or broken" in res.out
 
     @pytest.mark.parametrize("arg", ["--type=L", "--type=ll", "--type=sym"])
-    def test_other_spellings_of_l_are_rejected(self, binary: Path, links_tree: Path, arg: str):
-        res = run_in(binary, links_tree, arg)
+    def test_other_spellings_of_l_are_rejected(self, zfind_path: Path, links_tree: Path, arg: str):
+        res = run_in(zfind_path, links_tree, arg)
         assert res.status == 1
         assert res.err == TYPE_ERROR
         assert res.out == b""
@@ -466,10 +466,10 @@ class TestIndependentCategories:
         pytest.param("broken", BROKEN, id="broken"),
     ])
     def test_the_long_spellings_select_the_same_entries(
-        self, binary: Path, combos_tree: Path, kind: str, expected: list[bytes]
+        self, zfind_path: Path, combos_tree: Path, kind: str, expected: list[bytes]
     ):
-        assert listing(binary, combos_tree, "--type", kind) == expected
-        assert listing(binary, combos_tree, f"--type={kind}") == expected
+        assert listing(zfind_path, combos_tree, "--type", kind) == expected
+        assert listing(zfind_path, combos_tree, f"--type={kind}") == expected
 
     def test_adding_a_type_never_removes_an_entry(
         self, binary: Path, combos_tree: Path
@@ -556,8 +556,8 @@ class TestBrokenSymlinks:
         assert b"lnk_null" not in got          # resolves to /dev/null: not broken
         assert not [name for name in got if name.endswith(b"/")]
 
-    def test_the_equals_form_selects_the_same_set(self, binary: Path, combos_tree: Path):
-        assert listing(binary, combos_tree, "--type=broken") == self.BROKEN
+    def test_the_equals_form_selects_the_same_set(self, zfind_path: Path, combos_tree: Path):
+        assert listing(zfind_path, combos_tree, "--type=broken") == self.BROKEN
 
     def test_a_pattern_composes_with_the_broken_rule(self, binary: Path, combos_tree: Path):
         assert listing(binary, combos_tree, "--type", "broken", "lnk_loop") == [
@@ -760,10 +760,10 @@ class TestExcludeType:
         got = listing(binary, combos_tree, "--exclude-type", "directory")
         assert b"lnk_dir" in got and b"sub/" not in got
 
-    def test_duplicate_aliases_are_one_category(self, binary: Path, combos_tree: Path):
-        assert listing(binary, combos_tree, "--exclude-type", "f",
+    def test_duplicate_aliases_are_one_category(self, zfind_path: Path, combos_tree: Path):
+        assert listing(zfind_path, combos_tree, "--exclude-type", "f",
                        "--exclude-type=file") == listing(
-            binary, combos_tree, "--exclude-type", "f"
+            zfind_path, combos_tree, "--exclude-type", "f"
         )
 
     @pytest.mark.parametrize("short, longs", [
@@ -772,12 +772,12 @@ class TestExcludeType:
         pytest.param("l", ("symlink",), id="symlink"),
     ])
     def test_aliases_exclude_the_same_entries(
-        self, binary: Path, combos_tree: Path, short: str, longs: tuple[str, ...]
+        self, zfind_path: Path, combos_tree: Path, short: str, longs: tuple[str, ...]
     ):
-        expected = run_in(binary, combos_tree, "--exclude-type", short)
+        expected = run_in(zfind_path, combos_tree, "--exclude-type", short)
         for long in longs:
-            assert run_in(binary, combos_tree, "--exclude-type", long) == expected, long
-            assert run_in(binary, combos_tree, f"--exclude-type={long}") == expected, long
+            assert run_in(zfind_path, combos_tree, "--exclude-type", long) == expected, long
+            assert run_in(zfind_path, combos_tree, f"--exclude-type={long}") == expected, long
 
     def test_pattern_and_limit_compose(self, binary: Path, combos_tree: Path):
         got = listing(binary, combos_tree, "--exclude-type", "l", "--limit", "3", "txt")
@@ -795,8 +795,8 @@ class TestExcludeType:
         pytest.param(["--exclude-type="], id="empty-equals"),
         pytest.param(["--exclude-type=ff"], id="two-letters"),
     ])
-    def test_invalid_values_fail(self, binary: Path, combos_tree: Path, args: list[str]):
-        res = run_in(binary, combos_tree, *args)
+    def test_invalid_values_fail(self, zfind_path: Path, combos_tree: Path, args: list[str]):
+        res = run_in(zfind_path, combos_tree, *args)
         assert res.status == 1, f"Expected exit 1: {res}"
         assert res.err == EXCLUDE_TYPE_ERROR
         assert res.out == b""
@@ -813,24 +813,24 @@ class TestExcludeType:
                      id="one-value-of-a-set"),
     ])
     def test_the_same_category_in_both_sets_fails(
-        self, binary: Path, combos_tree: Path, args: list[str]
+        self, zfind_path: Path, combos_tree: Path, args: list[str]
     ):
-        res = run_in(binary, combos_tree, *args)
+        res = run_in(zfind_path, combos_tree, *args)
         assert res.status == 1, f"Expected exit 1: {res}"
         assert res.err == TYPE_CONFLICT_ERROR
         assert res.out == b""
 
-    def test_overlapping_categories_are_not_a_conflict(self, binary: Path, combos_tree: Path):
-        assert listing(binary, combos_tree, "--type", "symlink", "--exclude-type",
+    def test_overlapping_categories_are_not_a_conflict(self, zfind_path: Path, combos_tree: Path):
+        assert listing(zfind_path, combos_tree, "--type", "symlink", "--exclude-type",
                        "broken") == self.LINKS_EXCEPT_BROKEN
-        assert listing(binary, combos_tree, "--type", "broken", "--exclude-type",
+        assert listing(zfind_path, combos_tree, "--type", "broken", "--exclude-type",
                        "symlink") == []
 
-    def test_no_contradiction_when_the_sets_differ(self, binary: Path, combos_tree: Path):
-        assert listing(binary, combos_tree, "--type", "f", "--exclude-type", "d") == self.FILES
+    def test_no_contradiction_when_the_sets_differ(self, zfind_path: Path, combos_tree: Path):
+        assert listing(zfind_path, combos_tree, "--type", "f", "--exclude-type", "d") == self.FILES
 
-    def test_help_documents_exclude_type(self, binary: Path, combos_tree: Path):
-        out = run_in(binary, combos_tree, "--help").out
+    def test_help_documents_exclude_type(self, zfind_path: Path, combos_tree: Path):
+        out = run_in(zfind_path, combos_tree, "--help").out
         assert b"--exclude-type TYPE" in out
         assert b"--exclude-type=TYPE" in out
 

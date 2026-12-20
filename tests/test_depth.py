@@ -141,11 +141,11 @@ def wide_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def depth_cfg(binary: Path, issue_tree: Path, tmp_path: Path) -> ConfigRunner:
+def depth_cfg(zfind_path: Path, issue_tree: Path, tmp_path: Path) -> ConfigRunner:
     """The example tree and an empty HOME config directory for one build."""
     home = tmp_path / "home"
     (home / ".config" / "zfind").mkdir(parents=True)
-    return ConfigRunner(binary, issue_tree, home)
+    return ConfigRunner(zfind_path, issue_tree, home)
 
 
 # -----------------------------------------------------------------------------
@@ -172,10 +172,10 @@ class TestDepthRanges:
 
     @pytest.mark.parametrize("value", ["..2", "1..2", "2..2", "2..", "all", "..0"])
     def test_space_and_equals_forms_agree(
-        self, binary: Path, issue_tree: Path, value: str
+        self, zfind_path: Path, issue_tree: Path, value: str
     ):
-        spaced = run_in(binary, issue_tree, "--depth", value, "--path", "tree")
-        equals = run_in(binary, issue_tree, "--depth=" + value, "--path", "tree")
+        spaced = run_in(zfind_path, issue_tree, "--depth", value, "--path", "tree")
+        equals = run_in(zfind_path, issue_tree, "--depth=" + value, "--path", "tree")
         assert spaced.status == 0, f"--depth {value} failed: {spaced}"
         assert spaced.err == b"", f"--depth {value} wrote stderr: {spaced}"
         assert spaced == equals, f"--depth {value} differs by form: {spaced} vs {equals}"
@@ -215,17 +215,17 @@ class TestDepthRanges:
         ) == DEPTH_2[:2]
 
     def test_a_bare_directory_token_stays_a_pattern(
-        self, binary: Path, issue_tree: Path
+        self, zfind_path: Path, issue_tree: Path
     ):
         # `tree` names the cwd entry, not the starting directory; --depth must
         # not change that classification.
-        assert listing(binary, issue_tree, "--depth=..1", "tree") == [b"tree/"]
-        assert listing(binary, issue_tree, "--depth=..1", "--path", "tree") == DEPTH_1
+        assert listing(zfind_path, issue_tree, "--depth=..1", "tree") == [b"tree/"]
+        assert listing(zfind_path, issue_tree, "--depth=..1", "--path", "tree") == DEPTH_1
 
     def test_a_positional_starting_path_keeps_its_spelling(
-        self, binary: Path, issue_tree: Path
+        self, zfind_path: Path, issue_tree: Path
     ):
-        assert listing(binary, issue_tree, "--depth=..1", "./tree") == [
+        assert listing(zfind_path, issue_tree, "--depth=..1", "./tree") == [
             b"./tree/a/",
             b"./tree/top",
         ]
@@ -389,14 +389,14 @@ INVALID_DEPTH_VALUES = [
 class TestDepthValidation:
     @pytest.mark.parametrize("value", INVALID_DEPTH_VALUES)
     def test_invalid_ranges_are_usage_errors(
-        self, binary: Path, issue_tree: Path, value: str
+        self, zfind_path: Path, issue_tree: Path, value: str
     ):
         assert_depth_error(
-            run_in(binary, issue_tree, "--depth=" + value, "--path", "tree")
+            run_in(zfind_path, issue_tree, "--depth=" + value, "--path", "tree")
         )
 
-    def test_missing_value_is_a_usage_error(self, binary: Path, issue_tree: Path):
-        assert_depth_error(run_in(binary, issue_tree, "--depth", "--path", "tree"))
+    def test_missing_value_is_a_usage_error(self, zfind_path: Path, issue_tree: Path):
+        assert_depth_error(run_in(zfind_path, issue_tree, "--depth", "--path", "tree"))
 
     @pytest.mark.parametrize("args", [
         pytest.param(("--depth", "--config", "cfg"), id="config-with-path"),
@@ -407,11 +407,11 @@ class TestDepthValidation:
         pytest.param(("--depth", "--type", "f"), id="type"),
     ])
     def test_a_following_option_is_consumed_as_the_value(
-        self, binary: Path, issue_tree: Path, args: tuple[str, ...]
+        self, zfind_path: Path, issue_tree: Path, args: tuple[str, ...]
     ):
         # Value options consume their next token greedily: --config is the
         # depth value here, not a config file to load.
-        assert_depth_error(run_in(binary, issue_tree, *args))
+        assert_depth_error(run_in(zfind_path, issue_tree, *args))
 
     @pytest.mark.parametrize(("value", "expected"), [
         pytest.param(".." + str(UINT64_MAX), FULL, id="max-uint64"),
@@ -420,16 +420,16 @@ class TestDepthValidation:
         pytest.param(str(UINT64_MAX) + ".." + str(UINT64_MAX), [], id="equal-uint64"),
     ])
     def test_endpoints_through_uint64_max_are_accepted(
-        self, binary: Path, issue_tree: Path, value: str, expected: list[bytes]
+        self, zfind_path: Path, issue_tree: Path, value: str, expected: list[bytes]
     ):
-        assert listing(binary, issue_tree, "--depth=" + value, "--path", "tree") == expected
+        assert listing(zfind_path, issue_tree, "--depth=" + value, "--path", "tree") == expected
 
-    def test_last_value_wins(self, binary: Path, issue_tree: Path):
+    def test_last_value_wins(self, zfind_path: Path, issue_tree: Path):
         assert listing(
-            binary, issue_tree, "--depth=..1", "--depth=all", "--path", "tree"
+            zfind_path, issue_tree, "--depth=..1", "--depth=all", "--path", "tree"
         ) == FULL
         assert listing(
-            binary, issue_tree, "--depth=all", "--depth=..1", "--path", "tree"
+            zfind_path, issue_tree, "--depth=all", "--depth=..1", "--path", "tree"
         ) == DEPTH_1
 
 
@@ -600,9 +600,9 @@ class TestDepthPruning:
 
 class TestDepthHelp:
     def test_help_lists_depth_and_every_line_fits(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
-        res = run_in(binary, tmp_path, "--help")
+        res = run_in(zfind_path, tmp_path, "--help")
         assert res.status == 0, f"--help failed: {res}"
         assert res.err == b"", f"--help wrote stderr: {res}"
         assert b"--depth" in res.out, "help does not mention --depth"
