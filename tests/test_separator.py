@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from helpers import SLOW_TIMEOUT, Result, ZfindRunner, joined, run_in
+from helpers import SLOW_TIMEOUT, Result, ZfindRunner, flat_131072_tree, joined, run_in
 
 BLK_DATA = 65536 - 32  # src/x86_64/zfind.asm: BLK_SZ - BLK_HDR
 TINY = [word.encode() for word in "a b ca cb dir/ dir/c dir/d e".split()]
@@ -396,12 +396,11 @@ class TestSeparatorLongPath:
 
 @pytest.fixture(scope="module")
 def flat_131072(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A flat directory with exactly RANGE_MIN (131072) entries."""
-    tree = tmp_path_factory.mktemp("flat-131072")
-    for i in range(131072):
-        fd = os.open(tree / f"f{i:06d}", os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
-    return tree
+    """A flat directory with exactly RANGE_MIN (131072) entries, cached in $ZFIND_TESTDATA."""
+    data_dir = Path(os.environ.get("ZFIND_TESTDATA", "/tmp/zfind-testdata"))
+    return flat_131072_tree(
+        data_dir, lambda: tmp_path_factory.mktemp("flat-131072")
+    )
 
 
 class TestSeparatorRangeGroups:
