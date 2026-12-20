@@ -63,6 +63,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=os.environ.get("ZFIND_RANGE"),
         help="Path to range-hook binary (defaults to $ZFIND_RANGE or build/<arch>-range/zfind)",
     )
+    parser.addoption(
+        "--builds",
+        action="store",
+        default=os.environ.get("ZFIND_BUILDS"),
+        help="Comma-separated walker builds for tests using `binary` "
+             "(default $ZFIND_BUILDS or all: parallel,serial,unknown,range)",
+    )
 
 
 def get_binary_path(config: pytest.Config) -> Path:
@@ -250,7 +257,45 @@ BUILDS = {
 }
 
 
-@pytest.fixture(params=list(BUILDS))
+def _parse_builds(raw: str) -> list[str]:
+    choices = ", ".join(BUILDS)
+    if raw == "":
+        raise pytest.UsageError(
+            f"--builds/ZFIND_BUILDS: build list is empty; choose from {choices}"
+        )
+    names = raw.split(",")
+    if any(name == "" for name in names):
+        raise pytest.UsageError(
+            f"invalid --builds/ZFIND_BUILDS value {raw!r}: empty build name"
+        )
+    unknown = [name for name in names if name not in BUILDS]
+    if unknown:
+        raise pytest.UsageError(
+            f"invalid --builds/ZFIND_BUILDS value {raw!r}: "
+            f"unknown build {unknown[0]!r}; choose from {choices}"
+        )
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            raise pytest.UsageError(
+                f"invalid --builds/ZFIND_BUILDS value {raw!r}: duplicate build {name!r}"
+            )
+        seen.add(name)
+    return names
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    raw = config.getoption("--builds")
+    config._zfind_builds = list(BUILDS) if raw is None else _parse_builds(raw)
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if "binary" in metafunc.fixturenames:
+        builds = getattr(metafunc.config, "_zfind_builds", list(BUILDS))
+        metafunc.parametrize("binary", builds, indirect=True)
+
+
+@pytest.fixture
 def binary(request: pytest.FixtureRequest) -> Path:
-    """Path of each zfind build in turn: a test that takes it runs on all four."""
+    """Path of each selected zfind build in turn: all four by default."""
     return request.getfixturevalue(BUILDS[request.param])
