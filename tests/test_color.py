@@ -576,12 +576,6 @@ SIMD_PATTERNS = {
     17: "abcdefghijklmnopq",
 }
 SIMD_NAME_LENGTHS = (14, 15, 16, 17, 31, 32, 33)
-SIMD_CASES = [
-    pytest.param(name_len, pat_len, id=f"name{name_len}-pat{pat_len}")
-    for name_len in SIMD_NAME_LENGTHS
-    for pat_len in SIMD_PATTERNS
-    if pat_len <= name_len
-]
 
 
 def simd_offsets(name_len: int, pat_len: int) -> list[int]:
@@ -595,6 +589,16 @@ def simd_offsets(name_len: int, pat_len: int) -> list[int]:
             offsets.update((start - 1, start))
             start += step
     return sorted(offsets)
+
+
+def simd_cases_for(pat_len: int) -> list[tuple[int, int]]:
+    """Every (name_len, offset) the SIMD scan checks for one pattern length."""
+    return [
+        (name_len, offset)
+        for name_len in SIMD_NAME_LENGTHS
+        if pat_len <= name_len
+        for offset in simd_offsets(name_len, pat_len)
+    ]
 
 
 def simd_name(name_len: int, pat_len: int, offset: int) -> bytes:
@@ -615,26 +619,29 @@ class TestSimdScan:
             pytest.param(("--case=sensitive",), id="sensitive"),
         ],
     )
-    @pytest.mark.parametrize(("name_len", "pat_len"), SIMD_CASES)
+    @pytest.mark.parametrize(
+        "pat_len",
+        [pytest.param(pat_len, id=f"pat{pat_len}") for pat_len in SIMD_PATTERNS],
+    )
     def test_highlight_every_window_edge(
         self,
-        binary: Path,
+        zfind_path: Path,
         tmp_path: Path,
         home: Path,
-        name_len: int,
         pat_len: int,
         args: tuple[str, ...],
     ):
         tree = tmp_path / "tree"
         tree.mkdir()
         expected: dict[bytes, bytes] = {}
-        for offset in simd_offsets(name_len, pat_len):
+        for name_len, offset in simd_cases_for(pat_len):
             name = simd_name(name_len, pat_len, offset)
+            assert name not in expected, f"duplicate SIMD test name {name!r}"
             (tree / os.fsdecode(name)).write_bytes(b"")
             expected[name] = expected_highlight(name, offset, offset + pat_len)
 
         res = run_env(
-            binary, tree, "--color=always", *args, SIMD_PATTERNS[pat_len],
+            zfind_path, tree, "--color=always", *args, SIMD_PATTERNS[pat_len],
             env=base_env(home),
         )
         assert res.status == 0 and res.err == b""
@@ -669,7 +676,7 @@ class TestSimdScan:
     )
     def test_case_modes(
         self,
-        binary: Path,
+        zfind_path: Path,
         tmp_path: Path,
         home: Path,
         args: tuple[str, ...],
@@ -682,7 +689,7 @@ class TestSimdScan:
         (tree / os.fsdecode(name)).write_bytes(b"")
 
         res = run_env(
-            binary, tree, "--color=always", *args, pattern, env=base_env(home)
+            zfind_path, tree, "--color=always", *args, pattern, env=base_env(home)
         )
         assert res.status == 0 and res.err == b""
         if start is None:
