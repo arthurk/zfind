@@ -46,10 +46,21 @@ it whole and never `grep -C` it unbounded.
 ```sh
 make test-quiet   # builds, then prints only failures and a one-line summary
 make test         # one line per test (pytest.ini sets -vv)
+make test-fast    # builds the default binary + mutants; --builds=parallel
 ```
 
 - Use `make test-quiet` by default; do not re-read passing output.
 - Run a subset the same way: `make test-quiet T="tests/test_limit.py -k none"`.
+- `make test-fast` runs pytest on the `parallel` build alone (tests that
+  explicitly request `serial_zfind_path`, `unknown_zfind_path` or
+  `range_zfind_path` skip only when those binaries are missing, so after a
+  previous `make test` they are used as-is; rerun `make test` or delete them
+  if they may be stale); set `ZFIND_BUILDS` to widen it.
+- `--builds` / `ZFIND_BUILDS` takes a comma-separated subset of
+  `parallel,serial,unknown,range` (all four by default; `--builds` overrides
+  `ZFIND_BUILDS`). Empty, unknown, empty-name or duplicate values fail at
+  startup with a pytest usage error. Every `binary` test is multiplied by the
+  number of selected builds.
 
 When a test run fails, identify the relevant test names before reading a
 large test file. Use `pytest --collect-only -q` or `grep -n 'def test_'` to
@@ -208,14 +219,23 @@ changed. Remove the temporary worktree when finished.
 
 - Behaviour tests run against four builds: `parallel`, `serial`, `unknown` and
   `range`. A test that takes the `binary` fixture (`tests/conftest.py`) runs on
-  all of them; `tests/test_gitignore.py` has a compact example
+  every selected build; `tests/test_gitignore.py` has a compact example
   (`TestJujutsuAndMetadataPruning`). Do not copy the fixture into a test file.
   One build's path is a fixture too: `zfind_path`, `serial_zfind_path`,
   `unknown_zfind_path`, `range_zfind_path`.
+- Take `binary` only for traversal, pruning, `d_type`/lstat fallback,
+  `walk_wide`/`walk_range`, limit framing or cross-build parity. CLI parsing,
+  errors, `--help`, `--show-config`, quoting/JSONL/color formatting and SIMD
+  matching take `zfind_path`/`zfind`, because each `binary` test runs once per
+  selected build.
 - `zfind(tree, *args)` returns `Result(out, err, status)` and runs in
   `$ZFIND_TESTDATA/<tree>` (default `/tmp/zfind-testdata`; trees: tiny, hidden,
-  ignores, weird, camera, tree2). `run_in(binary, cwd, *args)` runs in any
-  directory. `entries`, `joined` and `words` come from `tests/helpers.py`.
+  ignores, weird, camera, tree2). `flat_131072_tree` caches its 131,072-file
+  tree under `$ZFIND_TESTDATA/flat-131072` with a `flat-131072.complete`
+  sidecar marker: created on demand, reused across runs, regenerated when
+  incomplete, and built in a temp dir when `$ZFIND_TESTDATA` cannot be written.
+  `run_in(binary, cwd, *args)` runs in any directory. `entries`, `joined` and
+  `words` come from `tests/helpers.py`.
 - `tests/test_config.py`: `cfg` is a `ConfigRunner` (`cfg.write(text)`,
   `cfg(*args)`, `cfg.error(line, message)`). Fixtures: `tree`, `home`, `xdg`,
   `cfg`, `links_cfg`, `build_cfg`. `TREE_ALL`, `TREE_FILES` and `TREE_DIRS`
@@ -352,6 +372,7 @@ make run         # build, then run
 make clean
 make test-quiet  # build + pytest, failures and summary only
 make test        # build + pytest, one line per test
+make test-fast   # default build + mutants, --builds=parallel
 make testdata    # PRESET ?= default; see tests/mktrees.py
 ```
 
