@@ -175,9 +175,9 @@ class TestFlagModes:
         ],
     )
     def test_both_flags_in_one_source_are_a_usage_error(
-        self, binary: Path, tree: Path, flags: tuple[str, ...]
+        self, zfind_path: Path, tree: Path, flags: tuple[str, ...]
     ):
-        res = run_in(binary, tree, *flags)
+        res = run_in(zfind_path, tree, *flags)
         assert res.status == 1, res
         assert res.out == b""
         lines = res.err.splitlines()
@@ -186,59 +186,59 @@ class TestFlagModes:
         assert b"--absolute" in lines[0], res
         assert b"--relative" in lines[0], res
 
-    def test_absolute_takes_no_value(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "--absolute=x") == Result(
+    def test_absolute_takes_no_value(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "--absolute=x") == Result(
             out=b"", err=b"zfind: unknown option\n", status=1
         )
 
-    def test_flag_does_not_consume_the_next_token(self, binary: Path, tree: Path):
+    def test_flag_does_not_consume_the_next_token(self, zfind_path: Path, tree: Path):
         prefix = prefix_of(tree)
-        baseline = run_in(binary, tree, "./src")
+        baseline = run_in(zfind_path, tree, "./src")
         assert baseline.status == 0, baseline
-        res = run_in(binary, tree, "--absolute", "./src")
+        res = run_in(zfind_path, tree, "--absolute", "./src")
         assert res == listing(absolute(baseline, prefix))
 
 
 class TestConfigModes:
     def test_config_absolute_is_undone_by_the_command_line(
-        self, binary: Path, tree: Path, home: Path
+        self, zfind_path: Path, tree: Path, home: Path
     ):
         config = home / ".config" / "zfind" / "config"
         config.write_bytes(b"--absolute\n")
         prefix = prefix_of(tree)
 
-        configured = run_config(binary, tree, home, "--path", "src")
+        configured = run_config(zfind_path, tree, home, "--path", "src")
         assert configured == listing(
-            absolute(run_in(binary, tree, "--path", "src"), prefix)
+            absolute(run_in(zfind_path, tree, "--path", "src"), prefix)
         )
 
-        overridden = run_config(binary, tree, home, "--relative", "--path", "src")
-        assert overridden == run_in(binary, tree, "--path", "src")
+        overridden = run_config(zfind_path, tree, home, "--relative", "--path", "src")
+        assert overridden == run_in(zfind_path, tree, "--path", "src")
 
     def test_config_relative_is_undone_by_the_command_line(
-        self, binary: Path, tree: Path, home: Path
+        self, zfind_path: Path, tree: Path, home: Path
     ):
         config = home / ".config" / "zfind" / "config"
         config.write_bytes(b"--relative\n")
         prefix = prefix_of(tree)
 
         overridden = run_config(
-            binary, tree, home, "--absolute", "--path", "src"
+            zfind_path, tree, home, "--absolute", "--path", "src"
         )
         assert overridden == listing(
-            absolute(run_in(binary, tree, "--path", "src"), prefix)
+            absolute(run_in(zfind_path, tree, "--path", "src"), prefix)
         )
-        assert run_config(binary, tree, home, "--path", "src") == run_in(
-            binary, tree, "--path", "src"
+        assert run_config(zfind_path, tree, home, "--path", "src") == run_in(
+            zfind_path, tree, "--path", "src"
         )
 
     def test_config_with_both_flags_is_an_error(
-        self, binary: Path, tree: Path, home: Path
+        self, zfind_path: Path, tree: Path, home: Path
     ):
         config = home / ".config" / "zfind" / "config"
         config.write_bytes(b"--absolute\n--relative\n")
 
-        res = run_config(binary, tree, home, "--path", "src")
+        res = run_config(zfind_path, tree, home, "--path", "src")
         assert res.status == 1, res
         assert res.out == b""
         lines = res.err.splitlines()
@@ -307,40 +307,40 @@ class TestSelectionInvariance:
 
 class TestOutputFrames:
     def test_nul_separator_keeps_one_terminated_record_per_entry(
-        self, binary: Path, tree: Path
+        self, zfind_path: Path, tree: Path
     ):
         prefix = prefix_of(tree)
-        baseline = run_in(binary, tree, "--path", "src")
+        baseline = run_in(zfind_path, tree, "--path", "src")
         assert baseline.status == 0, baseline
 
-        res = run_in(binary, tree, "--absolute", "--separator=\\0", "--path", "src")
+        res = run_in(zfind_path, tree, "--absolute", "--separator=\\0", "--path", "src")
         assert res == listing(absolute(baseline, prefix), sep=b"\0")
 
-    def test_limit_prints_the_absolute_prefix(self, binary: Path, tree: Path):
+    def test_limit_prints_the_absolute_prefix(self, zfind_path: Path, tree: Path):
         prefix = prefix_of(tree)
-        baseline = run_in(binary, tree, "--path", "src")
+        baseline = run_in(zfind_path, tree, "--path", "src")
         assert baseline.status == 0, baseline
 
-        res = run_in(binary, tree, "--absolute", "--limit", "2", "--path", "src")
+        res = run_in(zfind_path, tree, "--absolute", "--limit", "2", "--path", "src")
         assert res == listing(absolute(baseline, prefix)[:2])
 
-    def test_limit_zero_prints_nothing(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "--absolute", "--limit", "0") == Result(
+    def test_limit_zero_prints_nothing(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "--absolute", "--limit", "0") == Result(
             out=b"", err=b"", status=0
         )
         assert run_in(
-            binary, tree, "--absolute", "--limit", "0", "--path", "src"
+            zfind_path, tree, "--absolute", "--limit", "0", "--path", "src"
         ) == Result(out=b"", err=b"", status=0)
 
-    def test_empty_result_set_prints_nothing(self, binary: Path, tree: Path):
-        assert run_in(binary, tree, "--absolute", "--path", "src", "absent") == Result(
+    def test_empty_result_set_prints_nothing(self, zfind_path: Path, tree: Path):
+        assert run_in(zfind_path, tree, "--absolute", "--path", "src", "absent") == Result(
             out=b"", err=b"", status=0
         )
 
-    def test_color_prefix_is_one_cyan_run(self, binary: Path, tree: Path):
+    def test_color_prefix_is_one_cyan_run(self, zfind_path: Path, tree: Path):
         prefix = prefix_of(tree)
         res = run_in(
-            binary, tree, "--absolute", "--color", "always", "--path", "src", "keep"
+            zfind_path, tree, "--absolute", "--color", "always", "--path", "src", "keep"
         )
         expected = (
             CYAN + prefix + b"/src/" + RESET
@@ -351,7 +351,7 @@ class TestOutputFrames:
 
 class TestPathMax:
     def test_combined_root_too_long_is_a_startup_error(
-        self, binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, zfind_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         prefix = prefix_of(tmp_path)
         rel_len = PATH_MAX - len(prefix)
@@ -373,13 +373,13 @@ class TestPathMax:
             os.chdir(part)
 
         # The spelling alone is openable; only the combined root overflows.
-        assert run_in(binary, tmp_path, "--path", rel.decode()) == Result(
+        assert run_in(zfind_path, tmp_path, "--path", rel.decode()) == Result(
             out=b"", err=b"", status=0
         )
 
         combined = prefix + b"/" + rel
         assert len(combined) >= PATH_MAX
-        assert run_in(binary, tmp_path, "--absolute", "--path", rel.decode()) == Result(
+        assert run_in(zfind_path, tmp_path, "--absolute", "--path", rel.decode()) == Result(
             out=b"",
             err=b"zfind: starting path '" + combined + b"' is too long\n",
             status=1,
@@ -387,13 +387,13 @@ class TestPathMax:
 
 
 class TestGetcwdFailure:
-    def test_a_deleted_cwd_is_a_startup_error(self, binary: Path, tmp_path: Path):
+    def test_a_deleted_cwd_is_a_startup_error(self, zfind_path: Path, tmp_path: Path):
         gone = tmp_path / "gone"
         gone.mkdir()
         # preexec_fn runs in the child after chdir and before exec, so the
         # directory is gone by the time getcwd(2) is called, with no race.
         done = subprocess.run(
-            [str(binary), "--absolute"],
+            [str(zfind_path), "--absolute"],
             cwd=gone,
             preexec_fn=lambda: os.rmdir(gone),
             timeout=SPAWN_TIMEOUT,

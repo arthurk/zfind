@@ -103,8 +103,8 @@ class TestJsonlShape:
         assert res.err == b""
         assert res.out == expected_out(TINY_JSONL)
 
-    def test_object_structure_has_no_whitespace(self, binary: Path, testdata: Path):
-        res = run_in(binary, testdata / "tiny", "--jsonl")
+    def test_object_structure_has_no_whitespace(self, zfind_path: Path, testdata: Path):
+        res = run_in(zfind_path, testdata / "tiny", "--jsonl")
         assert res.status == 0, res
         for line in records(res):
             # The frame is exact, which pins no whitespace between the tokens
@@ -115,9 +115,10 @@ class TestJsonlShape:
         for obj in decoded(res):
             assert list(obj) == ["path", "type"], obj
 
-    def test_weird_types_and_paths(self, binary: Path, testdata: Path):
-        """Every weird entry, every escaping class, on all four builds."""
-        res = run_in(binary, testdata / "weird", "--jsonl")
+    def test_weird_types_and_paths(self, zfind_path: Path, testdata: Path):
+        """Every weird entry and escaping class; cross-build type mapping is
+        covered by the tests that stay on `binary`."""
+        res = run_in(zfind_path, testdata / "weird", "--jsonl")
         assert res.status == 0, res
         assert res.err == b""
         assert res.out == expected_out(WEIRD_JSONL)
@@ -157,12 +158,12 @@ class TestJsonlShape:
         }
         assert all(not path.endswith("/") for path in types)
 
-    def test_empty_result_is_zero_bytes(self, binary: Path, testdata: Path):
-        res = run_in(binary, testdata / "tiny", "--jsonl", "no-such-name")
+    def test_empty_result_is_zero_bytes(self, zfind_path: Path, testdata: Path):
+        res = run_in(zfind_path, testdata / "tiny", "--jsonl", "no-such-name")
         assert res == Result(out=b"", err=b"", status=0)
 
-    def test_default_output_is_unchanged(self, binary: Path, testdata: Path):
-        res = run_in(binary, testdata / "tiny")
+    def test_default_output_is_unchanged(self, zfind_path: Path, testdata: Path):
+        res = run_in(zfind_path, testdata / "tiny")
         assert res == Result(out=TINY_DEFAULT, err=b"", status=0)
 
 
@@ -171,7 +172,7 @@ class TestJsonlShape:
 # -----------------------------------------------------------------------------
 
 class TestJsonlEscaping:
-    def test_quote_and_backslash(self, binary: Path, tmp_path: Path):
+    def test_quote_and_backslash(self, zfind_path: Path, tmp_path: Path):
         tree = tmp_path / "tree"
         tree.mkdir()
         cases = {
@@ -181,7 +182,7 @@ class TestJsonlEscaping:
         for name in cases:
             (tree / os.fsdecode(name)).write_bytes(b"")
 
-        res = run_in(binary, tree, "--jsonl")
+        res = run_in(zfind_path, tree, "--jsonl")
         assert res.status == 0, res
         got = {
             json.loads(line.decode())["path"].encode(): line
@@ -189,7 +190,7 @@ class TestJsonlEscaping:
         }
         assert got == cases
 
-    def test_newline_tab_and_control_bytes(self, binary: Path, tmp_path: Path):
+    def test_newline_tab_and_control_bytes(self, zfind_path: Path, tmp_path: Path):
         tree = tmp_path / "tree"
         tree.mkdir()
         cases = {
@@ -204,7 +205,7 @@ class TestJsonlEscaping:
         for name in cases:
             (tree / os.fsdecode(name)).write_bytes(b"")
 
-        res = run_in(binary, tree, "--jsonl")
+        res = run_in(zfind_path, tree, "--jsonl")
         assert res.status == 0, res
         lines = records(res)
         # One physical line per result: a raw newline would split a record.
@@ -215,25 +216,25 @@ class TestJsonlEscaping:
         }
         assert got == cases
 
-    def test_valid_utf8_passes_through(self, binary: Path, tmp_path: Path):
+    def test_valid_utf8_passes_through(self, zfind_path: Path, tmp_path: Path):
         tree = tmp_path / "tree"
         tree.mkdir()
         (tree / os.fsdecode(b"caf\xc3\xa9")).write_bytes(b"")
 
-        res = run_in(binary, tree, "--jsonl")
+        res = run_in(zfind_path, tree, "--jsonl")
         assert res == Result(
             out=b'{"path":"caf\xc3\xa9","type":"file"}\n', err=b"", status=0
         )
         assert decoded(res)[0]["path"] == "café"
 
     def test_invalid_utf8_becomes_replacement_character(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         tree = tmp_path / "tree"
         tree.mkdir()
         (tree / os.fsdecode(b"hi\xff")).write_bytes(b"")
 
-        res = run_in(binary, tree, "--jsonl")
+        res = run_in(zfind_path, tree, "--jsonl")
         assert res == Result(
             out=b'{"path":"hi\xef\xbf\xbd","type":"file"}\n', err=b"", status=0
         )
@@ -266,10 +267,10 @@ class TestJsonlLimit:
 # -----------------------------------------------------------------------------
 
 class TestJsonlSeparator:
-    def test_explicit_newline_matches_the_default(self, binary: Path, testdata: Path):
-        default = run_in(binary, testdata / "tiny", "--jsonl")
+    def test_explicit_newline_matches_the_default(self, zfind_path: Path, testdata: Path):
+        default = run_in(zfind_path, testdata / "tiny", "--jsonl")
         explicit = run_in(
-            binary, testdata / "tiny", "--jsonl", "--separator=\\n"
+            zfind_path, testdata / "tiny", "--jsonl", "--separator=\\n"
         )
         assert default.status == 0, default
         assert explicit == default
@@ -280,10 +281,10 @@ class TestJsonlSeparator:
         ids=["nul", "tab", "semicolon", "two-bytes", "backslash"],
     )
     def test_other_separators_are_rejected(
-        self, binary: Path, testdata: Path, separator: str
+        self, zfind_path: Path, testdata: Path, separator: str
     ):
         res = run_in(
-            binary, testdata / "tiny", "--jsonl", f"--separator={separator}"
+            zfind_path, testdata / "tiny", "--jsonl", f"--separator={separator}"
         )
         assert res == Result(
             out=b"",
@@ -353,14 +354,14 @@ class TestJsonlDepth:
 # -----------------------------------------------------------------------------
 
 class TestJsonlSuppression:
-    def test_color_always_emits_no_ansi(self, binary: Path, testdata: Path):
-        res = run_in(binary, testdata / "tiny", "--jsonl", "--color=always")
+    def test_color_always_emits_no_ansi(self, zfind_path: Path, testdata: Path):
+        res = run_in(zfind_path, testdata / "tiny", "--jsonl", "--color=always")
         assert res.status == 0, res
         assert res.out == expected_out(TINY_JSONL)
         assert b"\x1b" not in res.out
 
-    def test_quote_always_applies_no_quoting(self, binary: Path, testdata: Path):
-        res = run_in(binary, testdata / "weird", "--jsonl", "--quote=always")
+    def test_quote_always_applies_no_quoting(self, zfind_path: Path, testdata: Path):
+        res = run_in(zfind_path, testdata / "weird", "--jsonl", "--quote=always")
         assert res.status == 0, res
         assert res.out == expected_out(WEIRD_JSONL)
 
@@ -371,7 +372,7 @@ class TestJsonlSuppression:
 
 class TestJsonlConfig:
     def test_jsonl_is_rejected_in_a_config_file(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         home = tmp_path / "home"
         cfg_dir = home / ".config" / "zfind"
@@ -379,7 +380,7 @@ class TestJsonlConfig:
         cfg_file = cfg_dir / "config"
         cfg_file.write_bytes(b"--jsonl\n")
 
-        res = run_zfind(binary, tmp_path, env={"HOME": str(home)})
+        res = run_zfind(zfind_path, tmp_path, env={"HOME": str(home)})
         assert res == Result(
             out=b"",
             err=f"zfind: {cfg_file}:1: option not allowed in a config file\n".encode(),
@@ -387,12 +388,12 @@ class TestJsonlConfig:
         )
 
     def test_show_config_prints_the_note_when_set(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         home = tmp_path / "home"
         home.mkdir()
         res = run_zfind(
-            binary, tmp_path, "--show-config", "--jsonl", env={"HOME": str(home)}
+            zfind_path, tmp_path, "--show-config", "--jsonl", env={"HOME": str(home)}
         )
         assert res.status == 0, res
         assert res.err == b""
@@ -402,17 +403,17 @@ class TestJsonlConfig:
         assert res.out.count(JSONL_NOTE) == 1
 
     def test_show_config_has_no_note_without_jsonl(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         home = tmp_path / "home"
         home.mkdir()
-        res = run_zfind(binary, tmp_path, "--show-config", env={"HOME": str(home)})
+        res = run_zfind(zfind_path, tmp_path, "--show-config", env={"HOME": str(home)})
         assert res.status == 0, res
         assert res.err == b""
         assert b"--jsonl" not in res.out
 
     def test_separator_conflict_uses_the_effective_separator(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         """Decision 11 checks the effective separator, not a command-line flag.
 
@@ -425,7 +426,7 @@ class TestJsonlConfig:
         cfg_dir.mkdir(parents=True)
         (cfg_dir / "config").write_bytes(b"--separator=\\0\n")
 
-        res = run_zfind(binary, tmp_path, "--jsonl", env={"HOME": str(home)})
+        res = run_zfind(zfind_path, tmp_path, "--jsonl", env={"HOME": str(home)})
         assert res == Result(
             out=b"",
             err=b"zfind: cannot combine --jsonl and --separator\n",
@@ -433,7 +434,7 @@ class TestJsonlConfig:
         )
 
     def test_command_line_newline_overrides_the_config_separator(
-        self, binary: Path, testdata: Path, tmp_path: Path
+        self, zfind_path: Path, testdata: Path, tmp_path: Path
     ):
         """The config separator is still non-newline, but the CLI wins."""
         home = tmp_path / "home"
@@ -442,7 +443,7 @@ class TestJsonlConfig:
         (cfg_dir / "config").write_bytes(b"--separator=\\0\n")
 
         res = run_zfind(
-            binary,
+            zfind_path,
             testdata / "tiny",
             "--jsonl",
             "--separator=\\n",
@@ -451,13 +452,13 @@ class TestJsonlConfig:
         assert res == Result(out=expected_out(TINY_JSONL), err=b"", status=0)
 
     def test_show_config_wins_over_the_separator_conflict(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         """Decision 13: the dump exits before the separator check runs."""
         home = tmp_path / "home"
         home.mkdir()
         res = run_zfind(
-            binary,
+            zfind_path,
             tmp_path,
             "--show-config",
             "--jsonl",
@@ -481,7 +482,7 @@ class TestJsonlOptionParsing:
         "arg", ["--jsonl=1", "--jsonl=", "--json", "--no-jsonl"]
     )
     def test_only_the_bare_flag_is_accepted(
-        self, binary: Path, testdata: Path, arg: str
+        self, zfind_path: Path, testdata: Path, arg: str
     ):
-        res = run_in(binary, testdata / "tiny", arg)
+        res = run_in(zfind_path, testdata / "tiny", arg)
         assert res == Result(out=b"", err=b"zfind: unknown option\n", status=1)

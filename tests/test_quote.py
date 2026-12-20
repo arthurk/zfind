@@ -69,9 +69,9 @@ class TestQuoteParsing:
         ],
     )
     def test_valid_values_are_accepted(
-        self, binary: Path, quote_tree: Path, args: tuple[str, ...]
+        self, zfind_path: Path, quote_tree: Path, args: tuple[str, ...]
     ):
-        res = run_in(binary, quote_tree, *args)
+        res = run_in(zfind_path, quote_tree, *args)
         assert res.status == 0, f"Command failed: {res}"
         assert res.err == b""
 
@@ -90,39 +90,39 @@ class TestQuoteParsing:
         ],
     )
     def test_invalid_values_use_one_message(
-        self, binary: Path, tmp_path: Path, args: tuple[str, ...]
+        self, zfind_path: Path, tmp_path: Path, args: tuple[str, ...]
     ):
         tree = tmp_path / "tree"
         tree.mkdir()
-        res = run_in(binary, tree, *args)
+        res = run_in(zfind_path, tree, *args)
         assert res.status == 1, f"Expected exit 1: {res}"
         assert res.out == b""
         assert res.err == QUOTE_ERROR
 
     def test_the_value_is_required_not_a_pattern(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         tree = tmp_path / "tree"
         tree.mkdir()
         (tree / "foo").write_bytes(b"")
 
-        res = run_in(binary, tree, "--quote", "foo")
+        res = run_in(zfind_path, tree, "--quote", "foo")
         assert res.status == 1, f"Expected exit 1: {res}"
         assert res.out == b""
         assert res.err == QUOTE_ERROR
 
-    def test_last_value_wins(self, binary: Path, quote_tree: Path):
-        quoted = run_in(binary, quote_tree, "--quote=never", "--quote=always")
+    def test_last_value_wins(self, zfind_path: Path, quote_tree: Path):
+        quoted = run_in(zfind_path, quote_tree, "--quote=never", "--quote=always")
         assert quoted.status == 0, f"Command failed: {quoted}"
         assert b'"sp ace/"' in quoted.out
 
-        literal = run_in(binary, quote_tree, "--quote=always", "--quote=never")
+        literal = run_in(zfind_path, quote_tree, "--quote=always", "--quote=never")
         assert literal.status == 0, f"Command failed: {literal}"
         assert b'"' not in literal.out
 
-    def test_value_is_consumed_greedily(self, binary: Path, one_file_tree: Path):
+    def test_value_is_consumed_greedily(self, zfind_path: Path, one_file_tree: Path):
         # --no-config is a value here, not an option: the same rule as --separator.
-        res = run_in(binary, one_file_tree, "--quote", "--no-config")
+        res = run_in(zfind_path, one_file_tree, "--quote", "--no-config")
         assert res.status == 1, f"Expected exit 1: {res}"
         assert res.out == b""
         assert res.err == QUOTE_ERROR
@@ -138,7 +138,7 @@ class TestQuoteParsing:
 # -----------------------------------------------------------------------------
 
 class TestQuoteBare:
-    def test_bare_paths_are_unchanged(self, binary: Path, tmp_path: Path):
+    def test_bare_paths_are_unchanged(self, zfind_path: Path, tmp_path: Path):
         root = tmp_path / "tree"
         dirs = [b"reports", b".cache", b"Caf\xc3\xa9", b"alpha-beta"]
         files = [b"notes.txt", b"a+b,c:d@e%f_g.h-i", b"plain"]
@@ -148,38 +148,38 @@ class TestQuoteBare:
             (root / os.fsdecode(name)).write_bytes(b"")
 
         expected = sorted([name + b"/" for name in dirs] + files)
-        res = run_in(binary, root, "--quote=always")
+        res = run_in(zfind_path, root, "--quote=always")
         assert res.status == 0 and res.err == b""
         assert res.out == b"".join(name + b"\n" for name in expected)
 
-    def test_a_pipe_sees_the_same_bytes(self, binary: Path, testdata: Path):
+    def test_a_pipe_sees_the_same_bytes(self, zfind_path: Path, testdata: Path):
         tree = testdata / "weird"
-        baseline = run_in(binary, tree)
-        assert run_in(binary, tree, "--quote=auto") == baseline
-        assert run_in(binary, tree, "--quote=never") == baseline
+        baseline = run_in(zfind_path, tree)
+        assert run_in(zfind_path, tree, "--quote=auto") == baseline
+        assert run_in(zfind_path, tree, "--quote=never") == baseline
 
     def test_leading_dash_is_quoted_but_not_rewritten(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         root = tmp_path / "tree"
         (root / "d").mkdir(parents=True)
         (root / "-dash").write_bytes(b"")
         (root / "d" / "-file").write_bytes(b"")
 
-        res = run_in(binary, root, "--quote=always")
+        res = run_in(zfind_path, root, "--quote=always")
         assert res.status == 0 and res.err == b""
         # The path's first byte decides; a dash inside the path is still bare.
         assert res.out == b'"-dash"\nd/\nd/-file\n'
 
     @pytest.mark.parametrize("name", [b"a\tb", b"a\nb", b"a\x01b", b"a\x7fb"])
     def test_control_bytes_are_quoted_and_left_literal(
-        self, binary: Path, tmp_path: Path, name: bytes
+        self, zfind_path: Path, tmp_path: Path, name: bytes
     ):
         root = tmp_path / "tree"
         root.mkdir()
         (root / os.fsdecode(name)).write_bytes(b"")
 
-        res = run_in(binary, root, "--quote=always")
+        res = run_in(zfind_path, root, "--quote=always")
         assert res.status == 0 and res.err == b""
         assert res.out == b'"' + name + b'"\n'
 
@@ -202,24 +202,24 @@ QUOTE_TABLE = [
 class TestQuoteExamples:
     @pytest.mark.parametrize(("name", "printed"), QUOTE_TABLE)
     def test_quote_style_table(
-        self, binary: Path, tmp_path: Path, name: bytes, printed: bytes
+        self, zfind_path: Path, tmp_path: Path, name: bytes, printed: bytes
     ):
         root = tmp_path / "tree"
         root.mkdir()
         (root / os.fsdecode(name)).mkdir()
 
-        res = run_in(binary, root, "--quote=always", "--type", "d")
+        res = run_in(zfind_path, root, "--quote=always", "--type", "d")
         assert res.status == 0 and res.err == b""
         assert res.out == printed + b"\n"
 
     def test_whole_path_including_the_trailing_slash(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         root = tmp_path / "tree"
         (root / "reports/2026-01-15/quarterly report (Q1)").mkdir(parents=True)
         (root / "reports/2026-01-15/$draft notes").mkdir()
 
-        res = run_in(binary, root, "--quote=always", "--type", "d")
+        res = run_in(zfind_path, root, "--quote=always", "--type", "d")
         assert res.status == 0 and res.err == b""
         lines = entries(res.out)
         assert b'"reports/2026-01-15/quarterly report (Q1)/"' in lines
@@ -234,44 +234,44 @@ class TestQuoteExamples:
 # -----------------------------------------------------------------------------
 
 class TestQuoteTerminal:
-    def test_auto_quotes_on_a_terminal(self, binary: Path, quote_tree: Path, home: Path):
-        res = run_pty(binary, quote_tree, "--quote=auto", env={"HOME": str(home)})
+    def test_auto_quotes_on_a_terminal(self, zfind_path: Path, quote_tree: Path, home: Path):
+        res = run_pty(zfind_path, quote_tree, "--quote=auto", env={"HOME": str(home)})
         assert res.status == 0, f"Command failed: {res}"
         assert res.err == b""
         assert entries(res.out) == [b'"don\'t/"', b"plain/", b'"sp ace/"']
 
-    def test_the_default_is_auto(self, binary: Path, quote_tree: Path, home: Path):
-        res = run_pty(binary, quote_tree, env={"HOME": str(home)})
+    def test_the_default_is_auto(self, zfind_path: Path, quote_tree: Path, home: Path):
+        res = run_pty(zfind_path, quote_tree, env={"HOME": str(home)})
         assert res.status == 0, f"Command failed: {res}"
         assert entries(res.out) == [b'"don\'t/"', b"plain/", b'"sp ace/"']
 
     def test_never_is_literal_on_a_terminal(
-        self, binary: Path, quote_tree: Path, home: Path
+        self, zfind_path: Path, quote_tree: Path, home: Path
     ):
-        res = run_pty(binary, quote_tree, "--quote=never", env={"HOME": str(home)})
+        res = run_pty(zfind_path, quote_tree, "--quote=never", env={"HOME": str(home)})
         assert res.status == 0, f"Command failed: {res}"
         assert entries(res.out) == [b"don't/", b"plain/", b"sp ace/"]
 
     def test_last_value_wins_on_a_terminal(
-        self, binary: Path, quote_tree: Path, home: Path
+        self, zfind_path: Path, quote_tree: Path, home: Path
     ):
         never = run_pty(
-            binary, quote_tree, "--quote=always", "--quote=never",
+            zfind_path, quote_tree, "--quote=always", "--quote=never",
             env={"HOME": str(home)},
         )
         assert entries(never.out) == [b"don't/", b"plain/", b"sp ace/"]
 
         always = run_pty(
-            binary, quote_tree, "--quote=never", "--quote=always",
+            zfind_path, quote_tree, "--quote=never", "--quote=always",
             env={"HOME": str(home)},
         )
         assert entries(always.out) == [b'"don\'t/"', b"plain/", b'"sp ace/"']
 
     def test_only_the_isatty_test_decides(
-        self, binary: Path, quote_tree: Path, home: Path
+        self, zfind_path: Path, quote_tree: Path, home: Path
     ):
         res = run_pty(
-            binary, quote_tree, "--quote=auto",
+            zfind_path, quote_tree, "--quote=auto",
             env={"HOME": str(home), "TERM": "dumb", "NO_COLOR": "1"},
         )
         assert res.status == 0 and res.err == b""
@@ -373,30 +373,30 @@ class TestQuoteLimit:
 # -----------------------------------------------------------------------------
 
 class TestQuoteSeparator:
-    def test_nul_separator_is_never_quoted(self, binary: Path, tmp_path: Path):
+    def test_nul_separator_is_never_quoted(self, zfind_path: Path, tmp_path: Path):
         root = tmp_path / "tree"
         root.mkdir()
         (root / "a b").write_bytes(b"")
 
-        quoted = run_in(binary, root, "--quote=always", "--separator=\\0")
+        quoted = run_in(zfind_path, root, "--quote=always", "--separator=\\0")
         assert quoted.status == 0 and quoted.err == b""
         assert quoted.out == b'"a b"\0'
 
-        plain = run_in(binary, root, "--quote=never", "--separator=\\0")
+        plain = run_in(zfind_path, root, "--quote=never", "--separator=\\0")
         assert plain.status == 0 and plain.out == b"a b\0"
 
 
 class TestQuoteAbsolute:
     def test_the_quoted_path_is_the_absolute_one(
-        self, binary: Path, tmp_path: Path
+        self, zfind_path: Path, tmp_path: Path
     ):
         root = tmp_path / "tree"
         (root / "d").mkdir(parents=True)
         (root / "d" / "in ner").write_bytes(b"")
         prefix = os.fsencode(os.path.realpath(root))
 
-        plain = run_in(binary, root, "--absolute", "--type", "f")
-        quoted = run_in(binary, root, "--quote=always", "--absolute", "--type", "f")
+        plain = run_in(zfind_path, root, "--absolute", "--type", "f")
+        quoted = run_in(zfind_path, root, "--quote=always", "--absolute", "--type", "f")
         assert plain.status == quoted.status == 0
         assert plain.err == quoted.err == b""
         assert plain.out == prefix + b"/d/in ner\n"
@@ -411,12 +411,12 @@ class TestQuoteAbsolute:
 # -----------------------------------------------------------------------------
 
 @pytest.fixture
-def quote_cfg(binary: Path, tmp_path: Path, home: Path) -> ConfigRunner:
+def quote_cfg(zfind_path: Path, tmp_path: Path, home: Path) -> ConfigRunner:
     root = tmp_path / "tree"
     root.mkdir()
     for name in ("a b", "c", "d"):
         (root / name).write_bytes(b"")
-    return ConfigRunner(binary, root, home)
+    return ConfigRunner(zfind_path, root, home)
 
 
 class TestQuoteConfig:

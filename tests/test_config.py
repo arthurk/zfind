@@ -649,12 +649,12 @@ class TestConfigPrecedence:
             ("--case=smart\n--case=sensitive\n", ("config",), SENSITIVE_HITS),
         ],
     )
-    def test_case_precedence_across_builds(
-        self, build_cfg: ConfigRunner, text: str, args: tuple[str, ...],
+    def test_case_precedence(
+        self, cfg: ConfigRunner, text: str, args: tuple[str, ...],
         expected: list[bytes],
     ):
-        build_cfg.write(text)
-        assert build_cfg(*args) == listing(expected)
+        cfg.write(text)
+        assert cfg(*args) == listing(expected)
 
     @pytest.mark.parametrize(
         ("text", "args", "expected"),
@@ -827,13 +827,13 @@ class TestTypeFilterAcrossBuilds:
     )
     def test_type_precedence(
         self,
-        build_cfg: ConfigRunner,
+        cfg: ConfigRunner,
         text: str,
         args: tuple[str, ...],
         expected: list[bytes],
     ):
-        build_cfg.write(text)
-        assert build_cfg(*args) == listing(expected)
+        cfg.write(text)
+        assert cfg(*args) == listing(expected)
 
     def test_empty_config_keeps_all_types(self, build_cfg: ConfigRunner):
         build_cfg.write("# no options\n")
