@@ -301,8 +301,8 @@ Supported pattern features:
 
 The implementation has these limits:
 
-- Maximum `.gitignore` file size: **65,535 bytes**.
-- Maximum active rules per directory: **1,024**.
+- A `.gitignore` file larger than **65,535 bytes** is an error naming the file; the run exits 1.
+- A `.gitignore` file with more than **1,024** rule patterns is an error naming the file; the run exits 1.
 
 The following features are not supported:
 
