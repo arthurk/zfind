@@ -586,3 +586,287 @@ class TestPathSelectedRepositoryDiscovery:
         assert res.status == 0, f"Command failed for {root}: {res}"
         assert res.err == b""
         assert res.out == b""
+
+
+SIZE_LIMIT = 65535
+RULE_LIMIT = 1024
+
+# Exactly the size limit: padding comments plus a final rule hiding b.log.
+FULL_IGNORE = b"#\n" * 32763 + b"#x\n" + b"b.log\n"
+
+
+def _make_repo(tree: Path) -> Path:
+    tree.mkdir(parents=True)
+    (tree / ".git").mkdir()
+    return tree
+
+
+def _ignore_rules(count: int) -> bytes:
+    return b"".join(b"drop%d\n" % i for i in range(count))
+
+
+class TestIgnoreLimits:
+    """Loader caps in load_ignore: exact messages, inclusive limits, A8 publishing."""
+
+    @pytest.mark.parametrize("content", [
+        pytest.param(FULL_IGNORE, id="terminated-last-line"),
+        pytest.param(b"#\n" * 32765 + b"b.log", id="unterminated-last-line"),
+    ])
+    def test_size_limit_is_inclusive_and_applies_last_rule(
+        self, binary: Path, tmp_path: Path, content: bytes
+    ):
+        assert len(content) == SIZE_LIMIT
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(content)
+        (tree / "b.log").write_bytes(b"")
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 0, f"Command failed: {res}"
+        assert res.err == b""
+        assert entries(res.out) == [b"t/.gitignore", b"t/keep"]
+
+    @pytest.mark.parametrize("suffix", [
+        pytest.param(b"\n", id="extra-newline"),
+        pytest.param(b" ", id="trailing-space"),
+    ])
+    def test_size_limit_one_byte_over_is_fatal(
+        self, binary: Path, tmp_path: Path, suffix: bytes
+    ):
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(FULL_IGNORE + suffix)
+        (tree / "b.log").write_bytes(b"")
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 1, f"Expected fatal error: {res}"
+        assert res.err == (
+            b"zfind: ignore file too large (max 65535 bytes): 't/.gitignore'\n"
+        )
+        assert res.out == b""
+
+    def test_size_limit_comments_only_file_of_65535_bytes_succeeds(
+        self, binary: Path, tmp_path: Path
+    ):
+        content = b"#\n" * 32767 + b"#"
+        assert len(content) == SIZE_LIMIT
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(content)
+        (tree / "b.log").write_bytes(b"")
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 0, f"Command failed: {res}"
+        assert res.err == b""
+        assert entries(res.out) == [b"t/.gitignore", b"t/b.log", b"t/keep"]
+
+    def test_rule_limit_is_inclusive_and_non_rules_after_it_do_not_count(
+        self, binary: Path, tmp_path: Path
+    ):
+        content = (
+            _ignore_rules(RULE_LIMIT)
+            + b"\n# comment\n# another\n   \n\t\n!\n!   \n/\n"
+        )
+        assert len(content) < SIZE_LIMIT
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(content)
+        (tree / "drop1023").write_bytes(b"")
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 0, f"Command failed: {res}"
+        assert res.err == b""
+        assert entries(res.out) == [b"t/.gitignore", b"t/keep"]
+
+    def test_non_rule_lines_between_rules_do_not_count_toward_limit(
+        self, binary: Path, tmp_path: Path
+    ):
+        filler = b"# comment\n\n   \n\t\n!\n!   \n/\n"
+        content = filler + b"".join(
+            b"drop%d\n" % i + filler for i in range(RULE_LIMIT)
+        )
+        assert len(content) < SIZE_LIMIT
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(content)
+        (tree / "drop0").write_bytes(b"")
+        (tree / "drop1023").write_bytes(b"")
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 0, f"Command failed: {res}"
+        assert res.err == b""
+        assert entries(res.out) == [b"t/.gitignore", b"t/keep"]
+
+    def test_rule_limit_1025_rules_is_fatal(
+        self, binary: Path, tmp_path: Path
+    ):
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(_ignore_rules(RULE_LIMIT + 1))
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 1, f"Expected fatal error: {res}"
+        assert res.err == (
+            b"zfind: ignore file has too many rules (max 1024): 't/.gitignore'\n"
+        )
+        assert res.out == b""
+
+    def test_ancestor_rule_limit_names_the_resolved_path(
+        self, binary: Path, tmp_path: Path
+    ):
+        repo = _make_repo(tmp_path / "repo")
+        (repo / ".gitignore").write_bytes(_ignore_rules(RULE_LIMIT + 1))
+        sub = repo / "sub"
+        sub.mkdir()
+        (sub / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "repo/sub")
+        expected_path = str((repo / ".gitignore").resolve()).encode()
+        assert res.status == 1, f"Expected fatal error: {res}"
+        assert res.err == (
+            b"zfind: ignore file has too many rules (max 1024): '"
+            + expected_path
+            + b"'\n"
+        )
+        assert res.out == b""
+
+    def test_deep_rule_limit_is_fatal_during_traversal(
+        self, binary: Path, tmp_path: Path
+    ):
+        tree = _make_repo(tmp_path / "t")
+        (tree / "a").write_bytes(b"")
+        deep = tree / "z"
+        deep.mkdir()
+        (deep / ".gitignore").write_bytes(_ignore_rules(RULE_LIMIT + 1))
+        (deep / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 1, f"Expected fatal error: {res}"
+        assert res.err == (
+            b"zfind: ignore file has too many rules (max 1024): 't/z/.gitignore'\n"
+        )
+        assert b"t/z/keep" not in res.out
+
+    def test_second_ignore_file_over_limit_fails_after_first_applied(
+        self, binary: Path, tmp_path: Path
+    ):
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(b"a-pruned/\n")
+        pruned = tree / "a-pruned"
+        pruned.mkdir()
+        # The first file's rule prunes this directory, so its over-limit
+        # .gitignore is never loaded.
+        (pruned / ".gitignore").write_bytes(_ignore_rules(RULE_LIMIT + 1))
+        (pruned / "keep1").write_bytes(b"")
+        sub = tree / "z"
+        sub.mkdir()
+        (sub / ".gitignore").write_bytes(_ignore_rules(RULE_LIMIT + 1))
+        (sub / "keep2").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 1, f"Expected fatal error: {res}"
+        assert res.err == (
+            b"zfind: ignore file has too many rules (max 1024): 't/z/.gitignore'\n"
+        )
+        assert b"a-pruned" not in res.out
+        assert b"keep1" not in res.out
+
+    def test_parallel_limit_errors_print_exactly_one_line(
+        self, binary: Path, tmp_path: Path
+    ):
+        tree = _make_repo(tmp_path / "t")
+        count = 16
+        for i in range(count):
+            sibling = tree / f"d{i:02d}"
+            sibling.mkdir()
+            (sibling / ".gitignore").write_bytes(_ignore_rules(RULE_LIMIT + 1))
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 1, f"Expected fatal error: {res}"
+        assert res.err.count(b"\n") == 1
+        allowed = {
+            b"zfind: ignore file has too many rules (max 1024): '"
+            + f"t/d{i:02d}/.gitignore".encode()
+            + b"'\n"
+            for i in range(count)
+        }
+        assert res.err in allowed, f"Unexpected stderr: {res.err!r}"
+
+    def test_fatal_error_does_not_print_stats(
+        self, binary: Path, tmp_path: Path
+    ):
+        tree = _make_repo(tmp_path / "t")
+        (tree / ".gitignore").write_bytes(_ignore_rules(RULE_LIMIT + 1))
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(
+            binary, tmp_path, "--gitignore", "--stats", "--path", "t"
+        )
+        assert res.status == 1, f"Expected fatal error: {res}"
+        assert res.err == (
+            b"zfind: ignore file has too many rules (max 1024): 't/.gitignore'\n"
+        )
+        assert res.out == b""
+
+    def test_rules_equal_to_prefix_length_are_published(
+        self, binary: Path, tmp_path: Path
+    ):
+        # "foo/" is a four-byte rule prefix; four rules used to compare equal
+        # to it and be dropped as if the file had added nothing.
+        tree = _make_repo(tmp_path / "tree")
+        foo = tree / "foo"
+        sub = foo / "sub"
+        sub.mkdir(parents=True)
+        (foo / ".gitignore").write_bytes(b"a.log\nb.log\nc.log\nd.log\n")
+        for path in (foo / "a.log", foo / "keep", sub / "c.log", sub / "keep2"):
+            path.write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "tree")
+        assert res.status == 0, f"Command failed: {res}"
+        assert res.err == b""
+        assert entries(res.out) == [
+            b"tree/foo/",
+            b"tree/foo/.gitignore",
+            b"tree/foo/keep",
+            b"tree/foo/sub/",
+            b"tree/foo/sub/keep2",
+        ]
+
+    def test_comment_only_gitignore_below_root_changes_no_output(
+        self, binary: Path, tmp_path: Path
+    ):
+        tree = _make_repo(tmp_path / "tree")
+        (tree / ".gitignore").write_bytes(b"*.log\n")
+        foo = tree / "foo"
+        foo.mkdir()
+        (foo / ".gitignore").write_bytes(b"# only comments\n\n   \n")
+        (foo / "noise.log").write_bytes(b"")
+        (foo / "keep.txt").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "tree")
+        assert res.status == 0, f"Command failed: {res}"
+        assert res.err == b""
+        assert entries(res.out) == [
+            b"tree/.gitignore",
+            b"tree/foo/",
+            b"tree/foo/.gitignore",
+            b"tree/foo/keep.txt",
+        ]
+
+    def test_directory_named_gitignore_is_silently_ignored(
+        self, binary: Path, tmp_path: Path
+    ):
+        tree = _make_repo(tmp_path / "t")
+        fake = tree / ".gitignore"
+        fake.mkdir()
+        (fake / "inside").write_bytes(b"")
+        (tree / "keep").write_bytes(b"")
+
+        res = run_in(binary, tmp_path, "--gitignore", "--path", "t")
+        assert res.status == 0, f"Command failed: {res}"
+        assert res.err == b""
+        assert entries(res.out) == [
+            b"t/.gitignore/",
+            b"t/.gitignore/inside",
+            b"t/keep",
+        ]

@@ -48,7 +48,9 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 ; physical location. The two options conflict. With the flag, .git and .jj
 ; entries are pruned - never printed, never walked - because neither git nor
 ; jujutsu tracks anything under them. --no-gitignore leaves them as ordinary
-; hidden entries. The pattern is matched against the name only.
+; hidden entries. The pattern is matched against the name only. A .gitignore
+; larger than 65535 bytes or with more than 1024 rule patterns is an error
+; naming the file and the run exits 1.
 ; --exclude-name NAME is repeatable. It removes entries by exact basename,
 ; bytewise and case-sensitively, before the type/pattern prefilter and
 ; arena_put; a matching directory is pruned. Explicit exclusions override
@@ -250,12 +252,10 @@ default rel                     ; x86-64: address labels RIP-relative, not via i
 %define DIRENT_MAX  4128             ; room a getdents64 batch must have left to
                                      ;   prove it was the last: any d_name up
                                      ;   to 4096 bytes fits
-%define IGBUF_SZ    65536            ; .gitignore bytes read per directory
-                                      ; shortcut: only IGBUF_SZ - 1 bytes of a
-                                      ;   .gitignore are read, the rest is
-                                      ;   dropped; raise this if a real file
-                                      ;   ever exceeds that
-%define IG_MAX      1024             ; rules kept at once (per thread)
+%define IGBUF_SZ    65536            ; .gitignore read buffer; a file larger
+                                      ;   than 65535 bytes is an error
+%define IG_MAX      1024             ; rules per ignore file; a 1025th is an
+                                      ;   error
 %define ARENA_SZ    (1 << 30)        ; records, groups, output blocks: one mmap
                                       ;   (chunks are handed out on demand,
                                       ;    pages fault in on use)
@@ -558,6 +558,10 @@ section .rodata
     e_scratch_e:
     e_name_len  db "zfind: internal: directory entry name too long", 10
     e_name_len_e:
+    e_ig_big    db "zfind: ignore file too large (max 65535 bytes): '"
+    e_ig_big_e:
+    e_ig_many   db "zfind: ignore file has too many rules (max 1024): '"
+    e_ig_many_e:
     e_case      db "zfind: expected smart, sensitive or insensitive after --case", 10
     e_case_e:
     e_hid       db "zfind: cannot combine --hidden and --no-hidden", 10
@@ -1003,6 +1007,8 @@ section .bss
     cfg_pathbuf: resb PATH_MAX        ; default config location
     cfg_buf:    resb CFG_MAX + 2      ; whole config file; excl_names points into it
     err_buf:    resb PATH_MAX + 512   ; "zfind: PATH:LINE: message"
+    alignb 4                          ; dword futex word must be aligned
+    ign_err_claim: resd 1             ; 0 until a fatal ignore error writes
     cpuset:     resb 128
     out_buf:    resb OUT_SZ
     alignb 64
@@ -6924,6 +6930,54 @@ fail_errbuf:
     syscall
 fail_errbuf.end_func:
 
+; ignore_limit_error: rsi = message prefix, rdx = its length; appends the
+; quoted path from this thread's TSTATE.ig_path into its private igbuf. The
+; first thread claims the write; others wait for its exit_group so only one
+; line reaches stderr.
+    global ignore_limit_error:function (ignore_limit_error.end_func - ignore_limit_error)
+ignore_limit_error:
+    mov eax, 1
+    xchg [ign_err_claim], eax
+    test eax, eax
+    jnz .wait
+    lea rdi, [r14+TSTATE.igbuf]
+    mov rcx, rdx
+    rep movsb
+    lea rsi, [r14+TSTATE.ig_path]
+.path:
+    mov al, [rsi]
+    test al, al
+    jz .quote
+    mov [rdi], al
+    inc rdi
+    inc rsi
+    jmp .path
+.quote:
+    mov word [rdi], 0x0a27           ; "'\n"
+    add rdi, 2
+    lea rsi, [r14+TSTATE.igbuf]
+    mov rdx, rdi
+    sub rdx, rsi
+    mov edi, 2
+    mov eax, SYS_write
+    syscall
+    mov edi, 1
+    mov eax, SYS_exit_group
+    syscall
+.wait:
+    mov eax, SYS_futex
+    lea rdi, [ign_err_claim]
+    mov esi, FUTEX_WAIT_PRIV
+    mov edx, 1
+    xor r10d, r10d
+    syscall
+    cmp rax, -4                      ; -EINTR: retry the futex wait
+    je .wait
+.spin:                               ; unexpected error: claim stays 1 until exit
+    pause
+    jmp .spin
+ignore_limit_error.end_func:
+
 ; die_unexpected: rdi = token; exits 1.
     global die_unexpected:function (die_unexpected.end_func - die_unexpected)
 die_unexpected:
@@ -7508,7 +7562,7 @@ ig_add_line:
     jae .ret
     mov rax, [r14+ig_nrules]
     cmp rax, IG_MAX
-    jae .ret                         ; rule table full: drop the rest
+    jae .too_many                    ; rule table full: fatal
     ; copy the pattern out of igbuf, which this thread reuses for the next
     ; directory; rules handed to another thread (as a chain node) outlive it,
     ; hence ig_alloc
@@ -7539,6 +7593,10 @@ ig_add_line:
     inc qword [r14+ig_nrules]
 .ret:
     ret
+.too_many:
+    lea rsi, [e_ig_many]
+    mov rdx, e_ig_many_e - e_ig_many
+    jmp ignore_limit_error
 ig_add_line.end_func:
 
 ; join_path: rdi = destination, rsi = base, rdx = base length, rcx =
@@ -7622,7 +7680,30 @@ load_ignore:
     add rsi, rax
     cmp r10, IGBUF_SZ - 1
     jb .read
-    jmp .read_done                   ; buffer full; remaining bytes are ignored
+.probe:
+    mov rax, SYS_read
+    mov rdi, r8
+    lea rsi, [r14+TSTATE.igbuf + IGBUF_SZ - 1]
+    mov edx, 1
+    syscall
+    test rax, rax
+    js .probe_error
+    jnz .too_large
+    jmp .read_done                   ; EOF exactly at the cap
+.probe_error:
+    cmp rax, -4                      ; -EINTR: retry the probe
+    je .probe
+    mov rax, SYS_close
+    mov rdi, r8
+    syscall
+    jmp .ret                         ; ignore this unreadable .gitignore
+.too_large:
+    mov rax, SYS_close
+    mov rdi, r8
+    syscall
+    lea rsi, [e_ig_big]
+    mov rdx, e_ig_big_e - e_ig_big
+    jmp ignore_limit_error
 .read_error:
     cmp rax, -4                      ; -EINTR: retry the same read
     je .read
@@ -7665,7 +7746,7 @@ load_ignore:
     jmp .publish                     ; that was the last line: r8 cannot advance
 .publish:
     mov rax, [r14+ig_nrules]
-    cmp rax, [rsp+16]
+    cmp rax, [rsp+24]
     je .ret                          ; no new rules: the chain is unchanged
     mov rdi, NODE_SZ
     call ig_alloc
